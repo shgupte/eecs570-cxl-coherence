@@ -1,4 +1,5 @@
-"""Row-level embedding communication models: sharded all-to-all, software pool, and MESI."""
+# Row-level embedding communication models: sharded all-to-all, software pool, and MESI.
+
 from __future__ import annotations
 
 import argparse
@@ -22,11 +23,13 @@ from fabric import (
 )
 
 
+# Return each table's length as one past the largest row id seen in the cache.
 def _table_lengths_from_cache(cache: Path) -> np.ndarray:
     files = sorted(cache.glob("b*.npz"))
     return np.max([np.load(f)["rowmax"] for f in files], axis=0) + 1
 
 
+# Count un-deduplicated lookups per (row, GPU) from a raw one-hot batch.
 def _raw_lookup_counts(
     batch_path: Path,
     keys: np.ndarray,
@@ -34,7 +37,6 @@ def _raw_lookup_counts(
     num_gpus: int,
     row_shift: int,
 ) -> np.ndarray:
-    """Count un-deduplicated lookups per (row, GPU) from a raw one-hot batch."""
     with np.load(batch_path) as batch:
         lengths, indices = batch["lengths"], batch["indices"]
     num_tables, batch_size = lengths.shape
@@ -53,10 +55,10 @@ def _raw_lookup_counts(
     return counts
 
 
+# GPU-to-GPU sharded all-to-all: static row blocks (shard_sq/shard) or migration.
 def shard_flows(
     a: argparse.Namespace, B: ByteCosts | Mapping[str, float], mode: str
 ) -> tuple[list[np.ndarray], dict[str, int]]:
-    """GPU-to-GPU sharded all-to-all: static row blocks (shard_sq/shard) or migration."""
     costs = ByteCosts.coerce(B)
     G = a.gpus
     tlen = _table_lengths_from_cache(a.cache)
@@ -126,13 +128,13 @@ def shard_flows(
     return out, stats
 
 
+# Software-managed CXL pool (unc_agg / comm), optionally with lookahead keep.
 def pool_flows(
     a: argparse.Namespace,
     B: ByteCosts | Mapping[str, float],
     mode: str,
     keep: bool,
 ) -> tuple[list[np.ndarray], dict[str, int]]:
-    """Software-managed CXL pool (unc_agg / comm), optionally with lookahead keep."""
     costs = ByteCosts.coerce(B)
     G, S = a.gpus, a.steps
     lookahead = a.keep_window if keep else 0
@@ -195,12 +197,12 @@ def pool_flows(
     return out, stats
 
 
+# MESI through the pool (with optional commutative deltas and LRU capacity).
 def mesi_flows(
     a: argparse.Namespace,
     B: ByteCosts | Mapping[str, float],
     deltas: bool = True,
 ) -> tuple[list[np.ndarray], dict[str, int]]:
-    """MESI through the pool (with optional commutative deltas and LRU capacity)."""
     costs = ByteCosts.coerce(B)
     G, S = a.gpus, a.steps
     all_keys, steps = load_indexed_steps(a.cache, a.first, S, a.sample, G)

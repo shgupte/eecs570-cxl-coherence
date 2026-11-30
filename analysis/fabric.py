@@ -1,4 +1,5 @@
-"""Link fabric timing, wire byte costs, flow accumulator, and step-cache loading."""
+# Link fabric timing, wire byte costs, flow accumulator, and step-cache loading.
+
 from __future__ import annotations
 
 import argparse
@@ -9,37 +10,41 @@ from typing import Mapping
 import numpy as np
 
 # Step phases matching the gem5 trace barriers.
+# These are just phases: read rows that werennt updated, read rows that were
+# write gardients / deltas, then do any leftover
 RP, RH, W1, W2 = 0, 1, 2, 3
 NUM_PHASES = 4
-
 _HASH_MULT = np.uint64(0x9E3779B97F4A7C15)
 _INF_STEP = 1 << 30
 
 
+# Wire bytes per row message (request, data payload, ack, coherence control).
 @dataclass(frozen=True)
 class ByteCosts:
-    """Wire bytes per row message (request, data payload, ack, coherence control)."""
 
     req: float
     data: float
     ack: float
     ctl: float
 
+    # Accept either a ByteCosts or a dict of the same four fields.
     @classmethod
     def coerce(cls, obj: ByteCosts | Mapping[str, float]) -> ByteCosts:
         if isinstance(obj, cls):
             return obj
         return cls(req=obj["req"], data=obj["data"], ack=obj["ack"], ctl=obj["ctl"])
 
+    # Look up req, data, ack, or ctl by name, as a dict would.
     def __getitem__(self, key: str) -> float:
         return getattr(self, key)
 
+    # Return the four cost field names.
     def keys(self) -> tuple[str, ...]:
         return ("req", "data", "ack", "ctl")
 
 
+# Return wire byte costs for a given fabric ('shard' or 'pool').
 def byte_model(a: argparse.Namespace, fabric: str) -> ByteCosts:
-    """Return wire byte costs for a given fabric ('shard' or 'pool')."""
     if a.bytes == "gem5":
         # Ruby message sizes: 8 lines x (8 B req/ack, 72 B data).
         return ByteCosts(req=64.0, data=576.0, ack=64.0, ctl=64.0)
@@ -59,33 +64,41 @@ def byte_model(a: argparse.Namespace, fabric: str) -> ByteCosts:
     )
 
 
+# Byte-flow matrix of shape (4, G + 1, G + 1) for one step (node G = pool).
 class StepFlows:
-    """Byte-flow matrix of shape (4, G + 1, G + 1) for one step (node G = pool)."""
 
+    # Start an empty byte matrix; node `num_gpus` is the pool.
     def __init__(self, num_gpus: int) -> None:
         self.num_gpus = num_gpus
         self.pool = num_gpus
         self.matrix = np.zeros((NUM_PHASES, num_gpus + 1, num_gpus + 1))
 
+    # Add `nbytes` sent from src to dst in this phase.
     def add(self, phase: int, src: int, dst: int, nbytes: float) -> None:
         self.matrix[phase, src, dst] += nbytes
 
+    # Add bytes one GPU sends to the pool.
     def gpu_to_pool(self, phase: int, gpu: int, nbytes: float) -> None:
         self.matrix[phase, gpu, self.pool] += nbytes
 
+    # Add bytes the pool sends back to one GPU.
     def pool_to_gpu(self, phase: int, gpu: int, nbytes: float) -> None:
         self.matrix[phase, self.pool, gpu] += nbytes
 
+    # Add a per-GPU vector of bytes sent into the pool.
     def gpus_to_pool(self, phase: int, per_gpu_bytes: np.ndarray) -> None:
         self.matrix[phase, : self.num_gpus, self.pool] += per_gpu_bytes
 
+    # Add a per-GPU vector of bytes the pool sends out.
     def pool_to_gpus(self, phase: int, per_gpu_bytes: np.ndarray) -> None:
         self.matrix[phase, self.pool, : self.num_gpus] += per_gpu_bytes
 
+    # Charge a GPU-to-pool request and the pool's reply.
     def roundtrip_pool(self, phase: int, gpu: int, out_bytes: float, in_bytes: float) -> None:
         self.gpu_to_pool(phase, gpu, out_bytes)
         self.pool_to_gpu(phase, gpu, in_bytes)
 
+    # Charge bytes this GPU sends to each peer and the bytes it gets back.
     def roundtrip_peers(
         self, phase: int, gpu: int, out_per_peer: np.ndarray, in_per_peer: np.ndarray
     ) -> None:
@@ -93,8 +106,8 @@ class StepFlows:
         self.matrix[phase, : self.num_gpus, gpu] += in_per_peer
 
 
+# Completion time for concurrent flows sharing links under max-min fairness.
 def fluid(nbytes: np.ndarray, incidence: np.ndarray, capacity: np.ndarray) -> float:
-    """Completion time for concurrent flows sharing links under max-min fairness."""
     remaining = nbytes.astype(float).copy()
     active = remaining > 0
     elapsed = 0.0
@@ -122,9 +135,10 @@ def fluid(nbytes: np.ndarray, incidence: np.ndarray, capacity: np.ndarray) -> fl
     return elapsed
 
 
+# Directed link topology: per-GPU up/down links plus pool in/out links.
 class Fabric:
-    """Directed link topology: per-GPU up/down links plus pool in/out links."""
 
+    # Build per-GPU up/down links and the pool's in/out links.
     def __init__(self, num_gpus: int, gpu_bw: float, pool_bw: float, lat_us: float) -> None:
         self.num_gpus = num_gpus
         self.lat_us = lat_us
@@ -142,6 +156,7 @@ class Fabric:
             self.incidence[idx, src if src < num_gpus else 2 * num_gpus + 1] = True
             self.incidence[idx, num_gpus + dst if dst < num_gpus else 2 * num_gpus] = True
 
+    # Return how long this phase's transfers take, or 0 if nothing moves.
     def time(self, flow_matrix: np.ndarray) -> float:
         # Flatten the phase matrix to active flows and add fixed phase latency if non-empty.
         nbytes = np.array([flow_matrix[src, dst] for src, dst in self.pairs])
@@ -150,9 +165,9 @@ class Fabric:
         return fluid(nbytes, self.incidence, self.cap) + self.lat_us
 
 
+# One loaded and indexed per-step placement cache.
 @dataclass(frozen=True)
 class StepData:
-    """One loaded and indexed per-step placement cache."""
 
     step_idx: int
     keys: np.ndarray
@@ -166,35 +181,35 @@ class StepData:
     hazard: np.ndarray
 
 
+# Deterministic 24-bit multiplicative hash of packed row keys.
 def hash_keys(keys: np.ndarray) -> np.ndarray:
-    """Deterministic 24-bit multiplicative hash of packed row keys."""
     return (keys.astype(np.uint64) * _HASH_MULT) >> np.uint64(40)
 
 
+# Deterministically choose one active reader GPU per row.
 def pick_reader(bits: np.ndarray, hashes: np.ndarray, salt: int) -> np.ndarray:
-    """Deterministically choose one active reader GPU per row."""
     pick = (hashes + salt) % bits.sum(1)
     # Find the column where the running count of set bits first reaches pick + 1.
     return ((np.cumsum(bits, 1) == (pick + 1)[:, None]) & bits).argmax(1)
 
 
+# Return the highest-indexed True GPU column for each row.
 def last_active_gpu(bits: np.ndarray) -> np.ndarray:
-    """Return the highest-indexed True GPU column for each row."""
     num_gpus = bits.shape[1]
     return num_gpus - 1 - bits[:, ::-1].argmax(1)
 
 
+# Return per-sample GPU index (contiguous split if cache has no placement).
 def batch_gpu_assignment(gpu: np.ndarray | None, batch_size: int, num_gpus: int) -> np.ndarray:
-    """Return per-sample GPU index (contiguous split if cache has no placement)."""
     if gpu is not None:
         return gpu.astype(np.int64)
     return np.arange(batch_size) // (batch_size // num_gpus)
 
 
+# Load up to `count` step caches and index them into a dense row-ID universe.
 def load_indexed_steps(
     cache: Path, first: int, count: int, sample: int, num_gpus: int
 ) -> tuple[np.ndarray, list[StepData]]:
-    """Load up to `count` step caches and index them into a dense row-ID universe."""
     # 1. Load each step cache once and optionally subsample rows by key hash.
     raw_steps = []
     for i in range(first, first + count):
@@ -240,8 +255,8 @@ def load_indexed_steps(
     return all_keys, steps
 
 
+# For each step, count consecutive solo-GPU uses of a row with gaps <= `window`.
 def compute_solo_runs(steps: list[StepData], num_rows: int, window: int) -> list[np.ndarray]:
-    """For each step, count consecutive solo-GPU uses of a row with gaps <= `window`."""
     next_run = np.zeros(num_rows, np.int64)
     next_mask = np.zeros(num_rows, np.uint8)
     next_step = np.full(num_rows, _INF_STEP)

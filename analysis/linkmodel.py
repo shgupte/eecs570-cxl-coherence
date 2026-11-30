@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""Link-level model of one synchronous DLRM training step (lookup, gradient
-return, row update) for sharded all-to-all and CXL memory-pool designs.
+#
+# Link-level timing model of one synchronous DLRM training step (lookup, gradient
+# return, row update) for sharded all-to-all and CXL memory-pool designs.
+#
+# Designs
+# shard_sq, shard, shard_mig    GPU-to-GPU sharded all-to-all (row_protocols.py)
+# pooled, pooled_dedup          table-wise sharded bag pooling (bag_protocols.py)
+# nmp, nmp_dedup                near-memory bag pooling in CXL pool (bag_protocols.py)
+# hyb, hyb_dedup (+ _nopromo)   NMP pool + GPU-side whole-bag cache (bag_protocols.py)
+# unc_agg, comm (+ _keep)       software-managed CXL pool or host DRAM with --pool-bulk
+# mesi_pm, mesi_comm            MESI through the pool (plain vs. commutative deltas)
 
-Reads the same per-step caches (keys, GPU mask) as the gem5 trace generators,
-computes per-phase byte transfers across GPU and pool links (Rp, Rh, W1, W2),
-and solves for completion time under max-min fair bandwidth sharing.
-
-Designs
-  shard_sq, shard, shard_mig    GPU-to-GPU sharded all-to-all (row_protocols.py)
-  pooled, pooled_dedup          table-wise sharded bag pooling (bag_protocols.py)
-  nmp, nmp_dedup                near-memory bag pooling in CXL pool (bag_protocols.py)
-  hyb, hyb_dedup (+ _nopromo)   NMP pool + GPU-side whole-bag cache (bag_protocols.py)
-  unc_agg, comm (+ _keep)       software-managed CXL pool or host DRAM with --pool-bulk
-  mesi_pm, mesi_comm            MESI through the pool (plain vs. commutative deltas)
-"""
 from __future__ import annotations
 
 import argparse
@@ -77,10 +74,10 @@ VALID_DESIGNS = {
 }
 
 
+# Dispatch a design name to its fabric kind ('shard' or 'pool') and flow model.
 def _run_protocol(
     a: argparse.Namespace, design: str
 ) -> tuple[str, list[np.ndarray], dict[str, float | int]]:
-    """Dispatch a design name to its fabric kind ('shard' or 'pool') and flow model."""
     if design not in VALID_DESIGNS:
         raise ValueError(f"Unknown design {design!r}; valid: {', '.join(sorted(VALID_DESIGNS))}")
 
@@ -107,8 +104,8 @@ def _run_protocol(
     return "pool", flows, stats
 
 
+# Run one design and return averaged per-phase times (us), MB, and protocol stats.
 def run(a: argparse.Namespace, design: str) -> dict[str, float | str]:
-    """Run one design and return averaged per-phase times (us), MB, and protocol stats."""
     # 1. Simulate the protocol to get per-step byte-flow matrices and select its fabric.
     fabric_kind, flows, stats = _run_protocol(a, design)
     if fabric_kind == "shard":
@@ -134,6 +131,7 @@ def run(a: argparse.Namespace, design: str) -> dict[str, float | str]:
     )
 
 
+# Build the CLI for cache path, design list, bandwidths, and byte sizes.
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", type=Path, required=True)
@@ -168,6 +166,7 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+# Run each requested design and print one CSV row of phase times and stats.
 def main() -> None:
     a = parser().parse_args()
     cols = ["rp", "rh", "w1", "w2", "step", "crit", "MB"]

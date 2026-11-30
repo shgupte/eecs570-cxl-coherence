@@ -1,4 +1,5 @@
-"""Bag-level embedding communication models: table-wise pooled all-to-all, NMP, and hybrid."""
+# Bag-level embedding communication models: table-wise pooled all-to-all, NMP, and hybrid.
+
 from __future__ import annotations
 
 import argparse
@@ -19,17 +20,17 @@ from fabric import (
 from multihot import MH_SIZES
 
 
+# Multi-hot bag pooling: table-wise sharded (TorchRec/HugeCTR) or NMP at the pool.
+#
+# Each GPU sends bag indices to the table owner (or pool), receives one pooled
+# vector per bag, and sends one gradient vector back.
+#
 def pooled_flows(
     a: argparse.Namespace,
     B: ByteCosts | Mapping[str, float],
     dedup: bool,
     to_pool: bool = False,
 ) -> tuple[list[np.ndarray], dict[str, int]]:
-    """Multi-hot bag pooling: table-wise sharded (TorchRec/HugeCTR) or NMP at the pool.
-
-    Each GPU sends bag indices to the table owner (or pool), receives one pooled
-    vector per bag, and sends one gradient vector back.
-    """
     costs = ByteCosts.coerce(B)
     G = a.gpus
     out: list[np.ndarray] = []
@@ -75,17 +76,17 @@ def pooled_flows(
     return out, stats
 
 
+# NMP CXL pool plus GPU-side caching of whole multi-hot bags with lookahead.
+#
+# Uses the one-hot cache: under the MLPerf recipe each one-hot id maps to a fixed
+# bag of MH_SIZES[table] rows. promote=False reduces to a pure NMP pool.
+#
 def hybrid_flows(
     a: argparse.Namespace,
     B: ByteCosts | Mapping[str, float],
     dedup: bool,
     promote: bool,
 ) -> tuple[list[np.ndarray], dict[str, float | int]]:
-    """NMP CXL pool plus GPU-side caching of whole multi-hot bags with lookahead.
-
-    Uses the one-hot cache: under the MLPerf recipe each one-hot id maps to a fixed
-    bag of MH_SIZES[table] rows. promote=False reduces to a pure NMP pool.
-    """
     costs = ByteCosts.coerce(B)
     G, S, W = a.gpus, a.steps, a.keep_window
     # Load steps + lookahead window and precompute consecutive solo-GPU runs per bag.
