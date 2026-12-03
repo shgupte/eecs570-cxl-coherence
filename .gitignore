@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 logs/
 analysis/placer.so
+env.local.sh
+analysis/benchmarks/rowops.so

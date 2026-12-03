@@ -6,48 +6,43 @@ For the full paper, figures, and conclusions, start with **[analysis/report/SUMM
 
 ---
 
-## Where to Find Everything
+## Repository Layout
 
 ```text
 eecs570-cxl-coherence/
-├── patches/                     # SimCXL / gem5 simulator modifications
-│   ├── patch_final.patch        #   Single unified patch on SimCXL edddc2054b (use this!)
-│   ├── README.md                #   How to apply & rebuild gem5.opt
-│   └── history/                 #   Earlier incremental snapshots (v1–v5)
+├── patches/
+│   ├── patch_final.patch        # Unified SimCXL / gem5 patch (apply to edddc2054b)
+│   └── README.md                # How to apply & build gem5.opt
 │
 ├── configs/
 │   └── cxl-trace.py             # gem5 config: StarNet ports, Ruby hierarchy, CLI protocol flags
 │
-├── analysis/                    # Core modeling, placement, traces, benchmarks, and results
-│   ├── README.md                #   Detailed map of analysis/
-│   ├── criteo_to_batches.py     #   Convert raw Criteo data -> per-step .npz batches
-│   ├── batch_io.py              #   Batch loading & one-hot key packing
-│   ├── multihot.py              #   MLPerf DLRM-DCNv2 multi-hot bag expansion
-│   ├── placement.py / placer.c  #   Sharing-aware affinity sample placer (NumPy + C)
-│   ├── sample_placement.py      #   CLI driver for placement policies
-│   ├── placement_check.py       #   40-step PyTorch check proving placement is lossless
-│   ├── test_sample_placement.py #   Unit & differential tests for placement
-│   ├── fabric.py                #   Link-level fabric & max-min fair (fluid) bandwidth model
-│   ├── row_protocols.py         #   Row-level protocol models (sharded, pool, MESI, COUP)
-│   ├── bag_protocols.py         #   Bag-level models (pooled all-to-all, NMP, hybrid)
-│   ├── linkmodel.py             #   CLI driver for full-batch link-level model
-│   ├── traces/                  #   gem5 CSV trace generators (gen_step_traces.py, gen_shard_traces.py)
-│   ├── benchmarks/              #   Real hardware timing (A100 slice + 36-core host gather)
-│   ├── runners/                 #   Slurm sweep launchers (run_*.sh) & log summarizers
-│   ├── results/                 #   Saved gem5 CSVs & link-model output tables
-│   ├── report/                  #   Final REPORT.md/pdf, SUMMARY.md/pdf, figures & make_figs.py
-│   └── archive/                 #   Older drafts & exploratory scripts (kept for reference)
+├── traces/
+│   └── litmus/                  # Minimal 2-accelerator sanity trace CSVs
 │
-├── slurm/                       # Slurm sbatch scripts for Great Lakes
-│   ├── build_simcxl.sbatch      #   Initial SimCXL build
-│   ├── run_cxl_trace.sbatch     #   Single gem5 replay job
-│   └── v2/                      #   Full experiment campaign & rebuild scripts
+├── slurm/
+│   ├── build_simcxl.sbatch      # Initial SimCXL build
+│   └── v2/                      # Experiment campaign, trace prep, linkmodel & rebuild scripts
 │
-├── scripts/                     # Initial two-accelerator trace scripts
-├── traces/                      # Small checked-in CSV traces (litmus, two-accel, dp-split)
-├── results/                     # Early two-accelerator & dlrm-sim reference outputs
-├── dlrm-sim/                    # Early Python traffic counter (TorchRec vs. VI cache)
-└── docs/                        # Historical project logs (PROGRESS.md, agent.md)
+└── analysis/
+    ├── README.md                # Detailed map of analysis/
+    ├── criteo_to_batches.py     # Convert raw Criteo data -> per-step .npz batches
+    ├── batch_io.py              # Batch loading & one-hot key packing
+    ├── multihot.py              # MLPerf DLRM-DCNv2 multi-hot bag expansion
+    ├── placement.py / placer.c  # Sharing-aware affinity sample placer (NumPy + C)
+    ├── sample_placement.py      # CLI driver for placement policies
+    ├── placement_check.py       # 40-step PyTorch check proving placement is lossless
+    ├── staleness_train.py       # Shared training model & AUC helper (used by placement_check)
+    ├── test_sample_placement.py # Unit & differential tests for placement
+    ├── fabric.py                # Link-level fabric & max-min fair (fluid) bandwidth model
+    ├── row_protocols.py         # Row-level protocol models (sharded, pool, MESI, COUP)
+    ├── bag_protocols.py         # Bag-level models (pooled all-to-all, NMP, hybrid)
+    ├── linkmodel.py             # CLI driver for full-batch link-level model
+    ├── traces/                  # gem5 CSV trace generators (gen_step_traces.py, gen_shard_traces.py)
+    ├── benchmarks/              # Real hardware timing (A100 slice + 36-core host gather)
+    ├── runners/                 # Slurm sweep launchers (run_port_*.sh) & summarize_step.py
+    ├── results/                 # Final gem5 CSVs & link-model output tables
+    └── report/                  # Final REPORT.md/pdf, SUMMARY.md/pdf, figures & make_figs.py
 ```
 
 ---

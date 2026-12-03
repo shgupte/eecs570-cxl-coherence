@@ -28,6 +28,5 @@ Everything needed to generate placement caches, gem5 CSV traces, full-batch link
 | `report/` | Final `REPORT.md`/`REPORT.pdf`, `SUMMARY.md`/`SUMMARY.pdf`, figures (`fig_*.png`), `make_figs.py`, and real hardware logs. |
 | `traces/` | gem5 CSV trace generators: `gen_step_traces.py` (CXL pool designs) and `gen_shard_traces.py` (sharded all-to-all baselines). |
 | `benchmarks/` | Real hardware timing scripts: `gpu_step_bench.py` (A100 compute) and `host_gather_bench.py` + `rowops.c` (36-core host DRAM gather/update). |
-| `runners/` | Slurm sweep launchers (`run_*.sh`, `submit_ngpu.sh`) and barrier/stats summarizers (`summarize_step.py`, `summarize_ngpu.py`, `summarize_sweep.py`). |
-| `results/` | All saved `results_*.csv` and `results_*.txt` tables from gem5 and `linkmodel.py`. |
-| `archive/` | Earlier drafts (`REPORT_2026-11-14.md`, `CAMPAIGN.md`) and superseded/exploratory scripts (`gen_multistep_traces.py`, `gen_ngpu_traces.py`, `reuse_analysis.py`, `step_traffic.py`, `selective_model.py`, `compare_batches.py`, `freshness.py`). |
+| `runners/` | Slurm sweep launchers (`run_port_*.sh`, `submit_ngpu.sh`) and barrier/stats summarizer (`summarize_step.py`). |
+| `results/` | Final saved `results_gem5_port_*.csv` and `results_linkmodel_*.txt` tables used in the report. |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pool vs sharded all-to-all with explicit ports and real update messages.
-# Needs SimCXL with patches/patch_final.patch (formerly patches/history/simcxl-v4-commutative.patch).
+# Needs SimCXL with patches/patch_final.patch.
 #   uncacheable designs (unc_agg, comm, shard...): --commutative, so a store
 #     is one data message to the pool / the owner and one ack (no emulation
 #     by write-back); traces from gen_step_traces.py / gen_shard_traces.py.

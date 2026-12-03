@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# After the Downgrade fix (patches/history/simcxl-v5-downgrade.patch):
+# After the Downgrade fix (patches/patch_final.patch):
 #  reg   regression: designs the fix must not change
 #  coup  MESI + commutative updates again (window 32 and bulk)
 #  ig    bulk-issue traces (gen_bulk.sbatch) for validating linkmodel.py

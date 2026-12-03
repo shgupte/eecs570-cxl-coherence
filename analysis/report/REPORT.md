@@ -368,5 +368,5 @@ Repository `eecs570-cxl-coherence`, branch `v2-barrier-criteo-selective`.
 | Link-level model and its runs | `analysis/linkmodel.py`, `slurm/v2/linkmodel.sbatch` |
 | Trace generators | `analysis/traces/gen_step_traces.py`, `analysis/traces/gen_shard_traces.py` |
 | Placement | `analysis/sample_placement.py`, `analysis/placer.c`, `analysis/placement_check.py` |
-| Simulator changes | `patches/patch_final.patch` (historical `v1`–`v5` in `patches/history/`) |
+| Simulator changes | `patches/patch_final.patch` |
 | Figures | `analysis/report/make_figs.py` |

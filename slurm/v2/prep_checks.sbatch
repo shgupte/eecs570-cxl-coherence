@@ -17,7 +17,6 @@ fi
 n2=$(ls $B/d2 | wc -l)   # the day may have fewer than 32 batches on disk; the traces need 18
 $py $A/sample_placement.py --batches $B/d2 --out $C/d2 --policy contig --steps $n2 | tail -n 1
 $py $A/sample_placement.py --batches $B/d2 --out $C/pl_aff2d2 --policy affinity --cmax 512 --beta 2 --passes 0 --fast --steps $n2 | tail -n 2
-$py $A/archive/step_traffic.py $C/d2; $py $A/archive/step_traffic.py $C/pl_aff2d2
 gen() {  # gen <suffix> <contig cache> <placed cache> <batches> [--first N]
     local sfx=$1 c0=$2 c1=$3 b=$4; shift 4
     $py $A/traces/gen_step_traces.py --cache $C/$c0 --out $TRACES --mode unc_agg --tag unc_agg-$c0$sfx-x64 "$@" &

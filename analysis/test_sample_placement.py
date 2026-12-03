@@ -535,23 +535,6 @@ class TestGoldenEndToEndAndConsumers(unittest.TestCase):
                                 err_msg=f"array mismatch key={key} step={step} args={extra}",
                             )
 
-                # Verify step_traffic.py produces identical CSV on original vs refactored caches
-                if "--gpus" in extra:
-                    g_val = extra[extra.index("--gpus") + 1]
-                    csv_orig = root / f"traffic_orig_{idx}.csv"
-                    csv_new = root / f"traffic_new_{idx}.csv"
-                    subprocess.run(
-                        [sys.executable, str(ANALYSIS_DIR / "archive" / "step_traffic.py"),
-                         str(out_orig), "--steps", "5", "--gpus", g_val, "--out", str(csv_orig)],
-                        check=True, capture_output=True, text=True,
-                    )
-                    subprocess.run(
-                        [sys.executable, str(ANALYSIS_DIR / "archive" / "step_traffic.py"),
-                         str(out_new), "--steps", "5", "--gpus", g_val, "--out", str(csv_new)],
-                        check=True, capture_output=True, text=True,
-                    )
-                    self.assertEqual(csv_new.read_text(), csv_orig.read_text())
-
     def test_backward_compatible_imports_and_linkmodel_integration(self):
         # Verify legacy import surface used by linkmodel.py and placement_check.py
         self.assertEqual(len(sp.MH_SIZES), 26)
