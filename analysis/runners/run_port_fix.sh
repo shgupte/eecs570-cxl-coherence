@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# After the Downgrade fix (patches/simcxl-v5-downgrade.patch):
+# After the Downgrade fix (patches/history/simcxl-v5-downgrade.patch):
 #  reg   regression: designs the fix must not change
 #  coup  MESI + commutative updates again (window 32 and bulk)
 #  ig    bulk-issue traces (gen_bulk.sbatch) for validating linkmodel.py
 #  x8    8x scale, bulk
-# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/run_port_fix.sh
+# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/runners/run_port_fix.sh
 set -euo pipefail
 TR="${TRACES:?}"; : "${PACK_FILE:?}"
 PM="--pool-mediated --pool-mediated-gets"
-sub() { analysis/submit_ngpu.sh sf "$@"; }
+sub() { analysis/runners/submit_ngpu.sh sf "$@"; }
 unc() { local t=$1 c=$2; shift 2; L1=64KiB sub "$TR/$t" "$c" --topology pool --commutative "$@"; }
 coup() { local t=$1 c=$2; shift 2; sub "$TR/$t" "coup-$c" --topology pool $PM --commutative "$@"; }
 shard() { local t=$1 c=$2; shift 2; L1=64KiB sub "$TR/$t" "sh$c" --topology sharded --commutative "$@"; }

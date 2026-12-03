@@ -9,4 +9,4 @@ cd "$SLURM_SUBMIT_DIR"
 module load gcc/11.2.0
 export PYTHONPATH=/scratch/engin_root/engin1/bany/pylib OMP_PROC_BIND=spread OMP_PLACES=cores
 lscpu | grep -E "Model name|^CPU\(s\)|NUMA node\(s\)"
-/home/bany/bin/python3 analysis/host_gather_bench.py --batches /scratch/engin_root/engin1/bany/dlrm_work/criteo/batches/d1 --threads 1,2,4,8,16,32,36
+/home/bany/bin/python3 analysis/benchmarks/host_gather_bench.py --batches /scratch/engin_root/engin1/bany/dlrm_work/criteo/batches/d1 --threads 1,2,4,8,16,32,36

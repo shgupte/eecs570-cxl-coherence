@@ -2,11 +2,11 @@
 # Checks on top of run_port_matrix.sh (traces from slurm/v2/prep_checks.sbatch):
 # sharding with row migration, software keep window, second step window
 # (w16), second Criteo day (d2). Same flags as run_port_matrix.sh.
-# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/run_port_checks.sh
+# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/runners/run_port_checks.sh
 set -euo pipefail
 TR="${TRACES:?}"; : "${PACK_FILE:?}"
 PM="--pool-mediated --pool-mediated-gets"
-sub() { L2=64MiB analysis/submit_ngpu.sh sp "$@"; }
+sub() { L2=64MiB analysis/runners/submit_ngpu.sh sp "$@"; }
 pool() {
     local t=$1 s=$2; shift 2
     for p in ${PORTS:-1 8}; do

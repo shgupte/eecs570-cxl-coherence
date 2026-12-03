@@ -21,7 +21,7 @@ done
 mkdir -p $W/batches/drift
 ln -sf $W/batches/d1/b0.npz $W/batches/drift/b0.npz
 i=1; for d in 2015-02-16 2015-02-22 2015-03-10; do ln -sf $W/batches/$d/b0.npz $W/batches/drift/b$i.npz; i=$((i+1)); done
-$PY $A/reuse_analysis.py --data-dir $W/batches/d1 --pattern 'b{i}.npz' --batches 32 --row-shift 26 \
+$PY $A/archive/reuse_analysis.py --data-dir $W/batches/d1 --pattern 'b{i}.npz' --batches 32 --row-shift 26 \
   --cache-dir $W/cache/d1 --out $W/reuse_d1
-$PY $A/reuse_analysis.py --data-dir $W/batches/drift --pattern 'b{i}.npz' --batches 4 --row-shift 26 \
+$PY $A/archive/reuse_analysis.py --data-dir $W/batches/drift --pattern 'b{i}.npz' --batches 4 --row-shift 26 \
   --cache-dir $W/cache/drift --out $W/reuse_drift

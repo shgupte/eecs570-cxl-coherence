@@ -94,9 +94,9 @@ def _compile_placer_for_test(tmpdir: Path) -> Path | None:
 
 
 def _extract_original_script(dest: Path) -> bool:
-    """Extract HEAD:analysis/sample_placement.py from git for golden differential testing."""
+    """Extract 0c40941:analysis/sample_placement.py from git for golden differential testing."""
     res = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "show", "HEAD:analysis/sample_placement.py"],
+        ["git", "-C", str(REPO_ROOT), "show", "0c40941:analysis/sample_placement.py"],
         capture_output=True,
     )
     if res.returncode != 0 or not res.stdout:
@@ -541,12 +541,12 @@ class TestGoldenEndToEndAndConsumers(unittest.TestCase):
                     csv_orig = root / f"traffic_orig_{idx}.csv"
                     csv_new = root / f"traffic_new_{idx}.csv"
                     subprocess.run(
-                        [sys.executable, str(ANALYSIS_DIR / "step_traffic.py"),
+                        [sys.executable, str(ANALYSIS_DIR / "archive" / "step_traffic.py"),
                          str(out_orig), "--steps", "5", "--gpus", g_val, "--out", str(csv_orig)],
                         check=True, capture_output=True, text=True,
                     )
                     subprocess.run(
-                        [sys.executable, str(ANALYSIS_DIR / "step_traffic.py"),
+                        [sys.executable, str(ANALYSIS_DIR / "archive" / "step_traffic.py"),
                          str(out_new), "--steps", "5", "--gpus", g_val, "--out", str(csv_new)],
                         check=True, capture_output=True, text=True,
                     )

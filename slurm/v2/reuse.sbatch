@@ -9,5 +9,5 @@
 set -euo pipefail
 module load python/3.10.4 pytorch/2.0.1
 B=/scratch/engin_root/engin1/bany
-python ~/eecs570-cxl-coherence/analysis/reuse_analysis.py --data-dir $B/dlrm_datasets/2021 \
+python ~/eecs570-cxl-coherence/analysis/archive/reuse_analysis.py --data-dir $B/dlrm_datasets/2021 \
   --cache-dir $B/dlrm_work/reuse_cache --out $B/dlrm_work/reuse

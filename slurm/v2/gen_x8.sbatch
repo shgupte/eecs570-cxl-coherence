@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 py=/home/bany/bin/python3
-$py analysis/gen_shard_traces.py --cache $CACHE/d1 --out $TRACES --mode shard --alias 8 --sample 8 &
-$py analysis/gen_shard_traces.py --cache $CACHE/pl_aff2 --out $TRACES --mode shard --alias 8 --sample 8 &
-$py analysis/gen_step_traces.py --cache $CACHE/pl_aff2 --out $TRACES --mode mesi_rmw --warm-write --flush-mib 32 --sample 8 &
-$py analysis/gen_shard_traces.py --cache $CACHE/d1 --out $TRACES --mode shard_sq --alias 8 --sample 8 --batches $BATCHES &
+$py analysis/traces/gen_shard_traces.py --cache $CACHE/d1 --out $TRACES --mode shard --alias 8 --sample 8 &
+$py analysis/traces/gen_shard_traces.py --cache $CACHE/pl_aff2 --out $TRACES --mode shard --alias 8 --sample 8 &
+$py analysis/traces/gen_step_traces.py --cache $CACHE/pl_aff2 --out $TRACES --mode mesi_rmw --warm-write --flush-mib 32 --sample 8 &
+$py analysis/traces/gen_shard_traces.py --cache $CACHE/d1 --out $TRACES --mode shard_sq --alias 8 --sample 8 --batches $BATCHES &
 wait

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Submit one gem5 run of an 8-GPU trace dir made by gen_ngpu_traces.py.
-# usage: analysis/submit_ngpu.sh <prefix> <trace_dir> <config_tag> [extra gem5 args...]
+# usage: analysis/runners/submit_ngpu.sh <prefix> <trace_dir> <config_tag> [extra gem5 args...]
 # env: L2LAT (256), L1 (1MiB), L2 (64MiB), MAX_OUTSTANDING (32), TIME (02:00:00), PACK_FILE (append the run to a list instead of submitting)
 set -euo pipefail
 prefix=$1 dir=$2 cfg=$3; shift 3

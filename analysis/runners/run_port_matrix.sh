@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pool vs sharded all-to-all with explicit ports and real update messages.
-# Needs SimCXL with patches/simcxl-v4-commutative.patch.
+# Needs SimCXL with patches/patch_final.patch (formerly patches/history/simcxl-v4-commutative.patch).
 #   uncacheable designs (unc_agg, comm, shard...): --commutative, so a store
 #     is one data message to the pool / the owner and one ack (no emulation
 #     by write-back); traces from gen_step_traces.py / gen_shard_traces.py.
@@ -10,13 +10,13 @@
 #     fwd  = MESI_Two_Level as is (GPU-to-GPU forwarding)
 #     pm   = CXL-style, every transfer through the pool
 #     coup = pm + commutative updates of shared lines (COUP-style)
-# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/run_port_matrix.sh
+# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/runners/run_port_matrix.sh
 # then:  sbatch --mem=120G --export=ALL,LIST=runs.tsv,PAR=12,RESULT_ROOT=<dir> slurm/v2/pack_cxl_trace.sbatch
-#        python3 analysis/summarize_step.py <dir> sp logs --first-step 5
+#        python3 analysis/runners/summarize_step.py <dir> sp logs --first-step 5
 set -euo pipefail
 TR="${TRACES:?}"; : "${PACK_FILE:?}"; X="${X:-64}"; SC=$((64 / X))
 PM="--pool-mediated --pool-mediated-gets"
-sub() { L2=$((64 * SC))MiB analysis/submit_ngpu.sh sp "$@"; }
+sub() { L2=$((64 * SC))MiB analysis/runners/submit_ngpu.sh sp "$@"; }
 pool() {  # pool <trace tag> <cfg suffix> [gem5 args]; env PORTS
     local t=$1 s=$2; shift 2
     for p in ${PORTS:-1 2 4 8}; do

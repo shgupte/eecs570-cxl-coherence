@@ -1,52 +1,86 @@
-# Two-accelerator CXL coherence experiment
+# Coherent Caching for a CXL Embedding Pool in Multi-GPU DLRM Training
 
-SimCXL comparison of two accelerators reading and updating the same DLRM embedding lines versus the same requests on disjoint lines.
+EECS 570 (Parallel Computer Architecture) project evaluating coherent caching, commutative gradient updates (COUP-style `DELTA`s), and sharing-aware sample placement for multi-GPU DLRM embedding tables hosted in a shared CXL memory pool.
 
-The simulator checkout stays at `~/cxl_gl_agent/sources/SimCXL`. This repo holds the patch, the replay scripts, the traces, and the stats from the runs that count. It does not contain the gem5 build, the guest images, or the 1.09 GiB dataset.
+For the full paper, figures, and conclusions, start with **[analysis/report/SUMMARY.md](analysis/report/SUMMARY.md)** or **[analysis/report/REPORT.md](analysis/report/REPORT.md)** (`REPORT.pdf`).
 
-## Simulator change
+---
 
-Base commit: `edddc2054bcdafdc7537b20c99605f2181bda9dc` (SimCXL `main`).
+## Where to Find Everything
 
-`patches/simcxl-csv-two-accel.patch` adds a CSV traffic-generator mode and one private device L1 per trace generator. Apply it from a clean checkout of that commit:
+```text
+eecs570-cxl-coherence/
+├── patches/                     # SimCXL / gem5 simulator modifications
+│   ├── patch_final.patch        #   Single unified patch on SimCXL edddc2054b (use this!)
+│   ├── README.md                #   How to apply & rebuild gem5.opt
+│   └── history/                 #   Earlier incremental snapshots (v1–v5)
+│
+├── configs/
+│   └── cxl-trace.py             # gem5 config: StarNet ports, Ruby hierarchy, CLI protocol flags
+│
+├── analysis/                    # Core modeling, placement, traces, benchmarks, and results
+│   ├── README.md                #   Detailed map of analysis/
+│   ├── criteo_to_batches.py     #   Convert raw Criteo data -> per-step .npz batches
+│   ├── batch_io.py              #   Batch loading & one-hot key packing
+│   ├── multihot.py              #   MLPerf DLRM-DCNv2 multi-hot bag expansion
+│   ├── placement.py / placer.c  #   Sharing-aware affinity sample placer (NumPy + C)
+│   ├── sample_placement.py      #   CLI driver for placement policies
+│   ├── placement_check.py       #   40-step PyTorch check proving placement is lossless
+│   ├── test_sample_placement.py #   Unit & differential tests for placement
+│   ├── fabric.py                #   Link-level fabric & max-min fair (fluid) bandwidth model
+│   ├── row_protocols.py         #   Row-level protocol models (sharded, pool, MESI, COUP)
+│   ├── bag_protocols.py         #   Bag-level models (pooled all-to-all, NMP, hybrid)
+│   ├── linkmodel.py             #   CLI driver for full-batch link-level model
+│   ├── traces/                  #   gem5 CSV trace generators (gen_step_traces.py, gen_shard_traces.py)
+│   ├── benchmarks/              #   Real hardware timing (A100 slice + 36-core host gather)
+│   ├── runners/                 #   Slurm sweep launchers (run_*.sh) & log summarizers
+│   ├── results/                 #   Saved gem5 CSVs & link-model output tables
+│   ├── report/                  #   Final REPORT.md/pdf, SUMMARY.md/pdf, figures & make_figs.py
+│   └── archive/                 #   Older drafts & exploratory scripts (kept for reference)
+│
+├── slurm/                       # Slurm sbatch scripts for Great Lakes
+│   ├── build_simcxl.sbatch      #   Initial SimCXL build
+│   ├── run_cxl_trace.sbatch     #   Single gem5 replay job
+│   └── v2/                      #   Full experiment campaign & rebuild scripts
+│
+├── scripts/                     # Initial two-accelerator trace scripts
+├── traces/                      # Small checked-in CSV traces (litmus, two-accel, dp-split)
+├── results/                     # Early two-accelerator & dlrm-sim reference outputs
+├── dlrm-sim/                    # Early Python traffic counter (TorchRec vs. VI cache)
+└── docs/                        # Historical project logs (PROGRESS.md, agent.md)
+```
 
+---
+
+## Headline Results (Criteo 1TB, 8 GPUs, 8 CXL Pool Ports)
+
+| Design | gem5 (1/64 sample) | Full Batch (63 GB/s CXL) |
+|---|---:|---:|
+| Uncacheable CXL pool (CLAY-style baseline) | 75.8 µs | 0.67–0.85 ms (15.7 ms multi-hot) |
+| + Affinity sample placement | 41.4 µs | — |
+| + Pool-mediated MESI (no cache-to-cache fwd) | 29.2 µs | 0.38 ms |
+| **+ Commutative gradient deltas (COUP)** | **23.7 µs (3.2×)** | **0.38 ms** (6.8–12.6 ms multi-hot) |
+
+---
+
+## Quick Start
+
+### 1. Patch and build SimCXL (on Great Lakes)
 ```bash
-cd ~/cxl_gl_agent/sources/SimCXL
+cd /path/to/SimCXL
 git checkout edddc2054bcdafdc7537b20c99605f2181bda9dc
-git apply /path/to/eecs570-cxl-coherence/patches/simcxl-csv-two-accel.patch
+git apply /path/to/eecs570-cxl-coherence/patches/patch_final.patch
 ```
+Then build `build/X86_CXL_MESI/gem5.opt` with `slurm/build_simcxl.sbatch` (or incremental rebuild with `slurm/v2/rebuild_baseline.sbatch`).
 
-Then rebuild `X86_CXL_MESI/gem5.opt` with `slurm/build_simcxl.sbatch` from `~/cxl_gl_agent`. The Slurm scripts in this repo are copies of the ones that run there. They expect `sources/SimCXL` and `configs/cxl-trace.py` under the submit directory.
-
-## Traces
-
-`traces/trace-v2/` is the representative single-accelerator sample. `traces/two-accel/` is the litmus and the shared/sharded pair. Each DLRM trace uses the first 256 rows (2048 lines of 64 bytes). Both accelerators read every line, accelerator 0 writes each line once, then both reread. The sharded accelerator 1 uses the same pattern shifted by 16 MiB. Phases start 40 million ticks apart.
-
-Regenerate the pair from the row map:
-
+### 2. Run the full-batch link model
 ```bash
-python3 scripts/generate_two_accel_traces.py \
-  --row-map traces/trace-v2/row_map.csv \
-  --output-dir traces/two-accel
+python3 analysis/linkmodel.py --cache <cache_dir> \
+  --designs unc_agg,comm_keep,mesi_pm,mesi_comm \
+  --gpu-bw 63 --pool-bw 504 --cxl-req 16 --cxl-data 85 --cxl-ack 16
 ```
 
-## Runs
-
-| Run | Job | Stats |
-|---|---|---|
-| Litmus | 65710174 | `results/litmus-65710174/stats.txt` |
-| Shared DLRM sample | 65710242 | `results/dlrm-shared-65710242/stats.txt` |
-| Sharded DLRM sample | 65710243 | `results/dlrm-sharded-65710243/stats.txt` |
-
-Shared minus sharded:
-
-| Metric | Difference |
-|---|---:|
-| Simulated exit time | 0 |
-| Invalidations | +2,048 |
-| Upgrades to exclusive | +2,048 |
-| GETX | 0 |
-| Coherence message bytes | +491,520 |
-| Average read latency | +37,887 ticks |
-
-Exit time matches because both traces issue their last request at the same tick and then drain for 1 ms. The coherence cost is the invalidations, the upgrades, and the extra read latency on the accelerator that only reads.
+### 3. Run unit tests
+```bash
+python3 -m unittest discover -s analysis -p 'test_*.py'
+```

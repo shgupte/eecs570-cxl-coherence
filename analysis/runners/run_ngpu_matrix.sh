@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Full MESI-vs-alternatives matrix on 8-GPU Criteo traces (gen_ngpu_traces.py).
-# usage (repo root): HOT=<hot_rows.npz> TRACES=<dir> PREFIX=ng analysis/run_ngpu_matrix.sh
-# then:  python3 analysis/summarize_ngpu.py $RESULT_ROOT $PREFIX logs
+# usage (repo root): HOT=<hot_rows.npz> TRACES=<dir> PREFIX=ng analysis/runners/run_ngpu_matrix.sh
+# then:  python3 analysis/runners/summarize_ngpu.py $RESULT_ROOT $PREFIX logs
 set -euo pipefail
 HOT="${HOT:?}"; TR="${TRACES:?}"; P="${PREFIX:-ng}"
 MODES="mesi uncached swflush swinv update"
 gen() {  # gen <mode> <args...>; echoes trace dir
-    python3 analysis/gen_ngpu_traces.py --hot "$HOT" --out "$TR" --mode "$@" | awk '{print $1}'
+    python3 analysis/archive/gen_ngpu_traces.py --hot "$HOT" --out "$TR" --mode "$@" | awk '{print $1}'
 }
-sub() { analysis/submit_ngpu.sh "$P" "$TR/$1" "${@:2}" >/dev/null || echo "submit failed: $*" >&2; }
+sub() { analysis/runners/submit_ngpu.sh "$P" "$TR/$1" "${@:2}" >/dev/null || echo "submit failed: $*" >&2; }
 
 for m in $MODES; do
     for k in 1 2 4 8; do t=$(gen $m --stale $k); sub $t base; done          # A core

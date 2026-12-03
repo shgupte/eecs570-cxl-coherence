@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate the coherence-baseline traces and submit one gem5 job per run.
 # Run from the repo root on a Great Lakes login node:
-#   HOT=<path>/hot_rows.npz analysis/run_coherence_sweep.sh
+#   HOT=<path>/hot_rows.npz analysis/runners/run_coherence_sweep.sh
 # Optional env: TRACES (trace dir), LATS ("256" or "128 256 512"),
 #               KS ("1 2 4 8"), PREFIX (run-name prefix, default "sel"),
 #               GEM5 / RESULT_ROOT (passed through to slurm/v2/run_cxl_trace.sbatch).
@@ -12,7 +12,7 @@ TRACES="${TRACES:-$PWD/traces/coherence}"
 LATS="${LATS:-256}"
 KS="${KS:-1 2 4 8}"
 PREFIX="${PREFIX:-sel}"
-GEN="python3 analysis/gen_multistep_traces.py --hot $HOT --out $TRACES --rows 1024 --steps 16"
+GEN="python3 analysis/archive/gen_multistep_traces.py --hot $HOT --out $TRACES --rows 1024 --steps 16"
 
 tags=()
 for k in $KS; do
@@ -32,4 +32,4 @@ for lat in $LATS; do
     done
 done
 echo "when the jobs finish:"
-echo "  python3 analysis/summarize_sweep.py \${RESULT_ROOT:-/scratch/engin_root/engin1/bany/dlrm_work/sim-results} $PREFIX logs"
+echo "  python3 analysis/runners/summarize_sweep.py \${RESULT_ROOT:-/scratch/engin_root/engin1/bany/dlrm_work/sim-results} $PREFIX logs"

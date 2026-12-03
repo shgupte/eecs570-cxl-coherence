@@ -8,4 +8,4 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 export PYTHONPATH=/scratch/engin_root/engin1/bany/pylib
-/home/bany/bin/python3 analysis/freshness.py --data /scratch/engin_root/engin1/bany/dlrm_work/stale/d15_40.npz ${ARGS:-}
+/home/bany/bin/python3 analysis/archive/freshness.py --data /scratch/engin_root/engin1/bany/dlrm_work/stale/d15_40.npz ${ARGS:-}

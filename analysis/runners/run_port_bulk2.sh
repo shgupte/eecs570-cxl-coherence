@@ -4,11 +4,11 @@
 #        GPU ports of b B/cycle and a pool link of 128 - 8b
 #  rob   second step window, second day, 8x scale
 #  bw8   half-speed ports
-# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/run_port_bulk2.sh
+# usage: PACK_FILE=runs.tsv TRACES=<dir> analysis/runners/run_port_bulk2.sh
 set -euo pipefail
 TR="${TRACES:?}"; : "${PACK_FILE:?}"
 PM="--pool-mediated --pool-mediated-gets"
-sub() { analysis/submit_ngpu.sh sb "$@"; }
+sub() { analysis/runners/submit_ngpu.sh sb "$@"; }
 unc() { local t=$1 c=$2; shift 2; L1=64KiB sub "$TR/$t" "$c" --topology pool --commutative "$@"; }
 coup() { local t=$1 c=$2; shift 2; sub "$TR/$t" "coup-$c" --topology pool $PM --commutative "$@"; }
 shard() { local t=$1 c=$2; shift 2; L1=64KiB sub "$TR/$t" "sh$c" --topology sharded --commutative "$@"; }

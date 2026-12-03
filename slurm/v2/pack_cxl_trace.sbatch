@@ -6,7 +6,7 @@
 #SBATCH --output=logs/cxl-pack-%j.log
 # Run many gem5 trace replays inside one job (the class account runs 2 jobs).
 # LIST = file of lines "name<TAB>max_outstanding<TAB>gem5 args<TAB>traces"
-# (written by analysis/submit_ngpu.sh with PACK_FILE set); PAR = parallel runs.
+# (written by analysis/runners/submit_ngpu.sh with PACK_FILE set); PAR = parallel runs.
 # Each run gets id <jobid><3-digit index> and its own logs/cxl-trace-<id>.log.
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
