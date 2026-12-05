@@ -1,0 +1,138 @@
+3. Design
+
+3.1 Design space
+
+We consider 8 GPUs that train a DLRM synchronously and keep its embedding
+tables in a CXL memory pool reached through a CXL switch. In every training
+step each GPU reads the embedding rows its samples use, computes gradients,
+and updates those rows. A row used by a single GPU in a step is private; a
+row used by several is shared. On Criteo, about 80% of the rows touched in a
+step are private.
+
+The designs below differ in two choices: where a copy of a row may live
+between steps, and who combines the updates of a shared row. We describe four
+baselines in order of increasing hardware support, the limitation of each,
+and the optimizations we add. Table 1 summarizes the row transfers each
+design needs.
+
+Table 1. Transfers over the CXL links per step for one row.
+
+  Design                           Private row, reused      Row shared by n GPUs
+                                   by the same GPU
+  1. Uncacheable pool              2                        3n - 1
+  2. Software-managed cache        0 while kept             2n
+  3. Hardware coherence (MESI)     0                        3n - 2, in sequence
+  3 + merged updates (ours)        0                        2n
+  4. Near-memory pooling           2 vectors per bag, independent of the number
+                                   of rows (private or shared)
+
+3.2 Baseline 1: Uncacheable CLAY-style pool
+
+CLAY places embedding tables in CXL memory for inference and sidesteps
+coherence by treating that memory as uncacheable. We extend this to training.
+No GPU keeps a row across steps: every row is fetched from the pool when it
+is read and written back when it is updated. For a shared row, each reader
+except one publishes its gradient to the pool; the remaining reader collects
+those gradients, combines them with its own, and stores the new row.
+
+Limitation. The design pays for sharing whether or not sharing occurs. A
+private row costs a fetch and a store every step even when the same GPU used
+it in the previous step, and a row shared by n GPUs costs 3n - 1 transfers.
+All of this traffic crosses the pool's links, so the pool link becomes the
+bottleneck.
+
+3.3 Baseline 2: CXL pool with a software-managed cache
+
+Training differs from general-purpose workloads in that the data loader knows
+future batches. This baseline uses that lookahead to manage a cache in
+software. The loader computes, for each step, which GPUs use each row. A GPU
+that is the only user of a row keeps it in GPU memory and updates it locally.
+The loader tells the GPU to write the row back in the last step before
+another GPU will read it, or when the row will not be reused within a fixed
+window. Shared rows are fetched by every reader, and each reader sends its
+gradient to the pool, which adds it to the row.
+
+Limitation. The design is only as good as its schedule. It requires lookahead
+as deep as the keep window, a schedule shipped with every batch, and a
+write-back issued before any other GPU's read, so correctness depends on the
+loader and not on the memory system. A row whose next use lies beyond the
+window is written back and fetched again. The design also does not apply
+where future accesses are unknown.
+
+3.4 Baseline 3: CXL with hardware coherence
+
+This baseline keeps rows coherent in hardware. Each GPU's cache and the pool
+run a MESI protocol, with the pool acting as the directory and the home of
+every row. A private row stays in its GPU's cache in the modified state and
+is updated locally with no traffic; no schedule is needed, and the row is
+recalled on demand when another GPU reads it.
+
+Limitation. CXL has no cache-to-cache forwarding, so every transfer between
+GPUs passes through the pool. A read of a row that another GPU owns makes the
+pool recall the row from its owner and then serve the reader. A write to a
+shared row is worse. Each writer must own the row exclusively, so ownership
+moves from writer to writer, and each move costs one transfer into the pool
+and one out. A row shared by n GPUs needs 3n - 2 transfers plus
+invalidations, and the ownership moves happen one after another.
+
+3.5 Baseline 4: Near-memory pooling, alone and with a GPU bag cache
+
+Production models look up a bag of rows per feature and sum it. Near-memory
+designs such as ReCXL and RecDM place processing logic in the pool. In the
+forward pass a GPU sends a bag's indices, and the pool sums the rows and
+returns one vector. In the backward pass the GPU returns one gradient vector,
+and the pool applies it to every row of the bag. GPUs hold no copies, so
+there is nothing to keep coherent, and traffic per bag does not grow with bag
+size.
+
+The hybrid variant adds a GPU-side cache of whole bags. A GPU that will be
+the only user of a bag for several steps fetches its rows once, then pools
+and updates the bag locally. If another GPU uses the bag, its rows are
+written back to the pool.
+
+Limitation. Pure near-memory pooling sends every lookup over the link,
+including bags that one GPU uses step after step, so with one ID per feature
+it has nothing to pool and costs more than caching the row. The pool must
+also read and update every row of every bag itself, which shifts the
+bottleneck to the pool's internal memory bandwidth and requires processing
+hardware in the memory modules. The hybrid recovers little: only about 8% of
+bag uses are private and repeated often enough to be worth holding, because
+popular bags are used by every GPU and rare bags are not reused.
+
+3.6 Our optimizations
+
+We build on Baseline 3, because it removes all traffic for private rows
+without a schedule, and address its two weaknesses: the cost of writing
+shared rows and the number of shared rows.
+
+Merged gradient updates. A gradient update is an addition, and additions
+commute. We add a delta request to the protocol. A GPU that updates a row it
+does not own sends its gradient to the pool, which adds it to the row and
+acknowledges; the GPU then drops its copy. No GPU acquires exclusive
+ownership and no other copy is invalidated, so the sequential ownership
+transfers of plain MESI disappear and a row shared by n GPUs costs 2n
+transfers that can proceed in parallel. A GPU that owns a row still updates
+it locally. This relies on a property of synchronous training: every GPU that
+reads a row also updates it in the same step, so no read-only copy outlives
+the update.
+
+Pool-mediated reads. We add a downgrade request so that a read of a row owned
+by another GPU is resolved through the pool. The pool recalls the row from
+its owner, which gives up its copy, and then serves the reader. Having the
+owner give up its copy is necessary: a retained copy would not be visible to
+the pool and would become stale when other GPUs' deltas are merged.
+
+Sample placement. Which GPU processes which sample does not affect the summed
+gradient, so the assignment is free to choose. Before each step, a greedy
+pass assigns each sample to the GPU that already uses most of its rows in
+that step, with a bonus for rows the GPU alone updated in the previous step
+and a penalty that keeps the GPUs' sample counts equal. Rows read very often
+in a step are ignored, since they reach every GPU regardless. Placement turns
+shared rows into private ones, which benefits every design above and in
+particular lets more rows stay cached under MESI.
+
+These choices are complementary to Baseline 4. Coherent caching removes
+traffic for rows that stay with one GPU, which matters most when bags are
+small; near-memory pooling removes traffic that grows with bag size. The
+merged update is also the row-level form of the pool applying a bag's
+gradient.
