@@ -97,9 +97,9 @@ Our workload characterization reveals an analogous temporal-privacy property in 
 \end{itemize}
 
 \subsection{Baseline 1: Uncacheable CLAY-Style Pool}
-\begin{itemize}
-  \item {[TODO: Describe extending uncacheable CLAY pooling to training and its limitation (every GPU fetches/writes every step; $3n-1$ transfers on shared rows).]}
-\end{itemize}
+CLAY places embedding tables in CXL memory for inference and avoids coherence by mapping that memory as uncacheable. We extend this approach to synchronous training. No GPU retains rows across steps: every accessed row is fetched from the pool on a read and written back on an update. For a row shared by $n$ GPUs, each GPU reads the row, $n-1$ GPUs publish their gradients to the pool, and the remaining GPU collects those gradients, combines them with its own, and writes back the updated row.
+
+\noindent\textbf{Limitation.} This design pays for sharing even when no sharing occurs. A private row still incurs a fetch and a store every step when reused by the same GPU, and a row shared by $n$ GPUs requires $3n-1$ transfers ($n$ reads, $n-1$ gradient writes, $n-1$ gradient reads, and one final writeback). Because all transfers traverse the pool's links, the pool link quickly becomes the bottleneck.
 
 \subsection{Baseline 2: CXL Pool and Software-Managed Cache}
 \begin{itemize}
@@ -107,9 +107,9 @@ Our workload characterization reveals an analogous temporal-privacy property in 
 \end{itemize}
 
 \subsection{Baseline 3: CXL with Hardware Coherence}
-\begin{itemize}
-  \item {[TODO: Describe MESI coherence with a pool-side directory and its limitation (no cache-to-cache forwarding in CXL causes sequential ownership moves and invalidation traffic on shared rows).]}
-\end{itemize}
+This baseline maintains coherence in hardware using a MESI protocol across each GPU's cache and the CXL pool, with the pool acting as both the home node and directory for every row. A private row stays in its GPU's cache in the Modified (M) state and is updated locally across steps with zero CXL traffic. No software schedule is required; when another GPU reads the row, the pool recalls it on demand via CXL back-invalidation.
+
+\noindent\textbf{Limitation.} Because CXL does not support direct peer-to-peer cache-to-cache forwarding~\cite{dassharma2024cxl}, every inter-GPU transfer must pass through the pool. Reading a row owned by another GPU requires the pool to recall the row from the owner before serving the requester. Writing a shared row is far more expensive: each writer must acquire exclusive ownership, so ownership migrates sequentially from writer to writer, with each handoff costing one transfer into the pool and one out. In total, a row shared by $n$ GPUs incurs $3n-2$ data transfers plus invalidations, and the ownership handoffs are serialized.
 
 \subsection{Baseline 4: Pure NMP and Hybrid NMP with GPU Bag Cache}
 \begin{itemize}
