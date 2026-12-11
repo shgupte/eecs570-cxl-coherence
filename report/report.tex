@@ -1,0 +1,174 @@
+%%
+%% EECS 570: Parallel Computer Architecture -- Final Project Report
+%% Formatted using the ACM SIG Proceedings template (acmart, sigconf).
+%%
+\documentclass[sigconf,nonacm]{acmart}
+
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    Bib\TeX}}}
+
+\begin{document}
+
+\title{Improving Performance for Cost-Effective DLRM Training}
+\subtitle{EECS 570: Parallel Computer Architecture --- Final Project Report}
+
+\author{Shreyas Narayanan}
+\affiliation{%
+  \institution{University of Michigan}
+  \city{Ann Arbor}
+  \state{MI}
+  \country{USA}
+}
+
+\author{Shaun Gupte}
+\affiliation{%
+  \institution{University of Michigan}
+  \city{Ann Arbor}
+  \state{MI}
+  \country{USA}
+}
+
+\author{Bangyan Huang}
+\affiliation{%
+  \institution{University of Michigan}
+  \city{Ann Arbor}
+  \state{MI}
+  \country{USA}
+}
+
+\author{Brinda Kapani}
+\affiliation{%
+  \institution{University of Michigan}
+  \city{Ann Arbor}
+  \state{MI}
+  \country{USA}
+}
+
+\author{Rongbang Li}
+\affiliation{%
+  \institution{University of Michigan}
+  \city{Ann Arbor}
+  \state{MI}
+  \country{USA}
+}
+
+\renewcommand{\shortauthors}{Narayanan et al.}
+
+\begin{abstract}
+[TODO: Summarize the embedding-table capacity and cost bottleneck in DLRM training, our coherent shared CXL memory pool design (MESI coherence, commutative gradient deltas, and sample placement), key simulation/modeling methodology, and headline speedups over baselines.]
+\end{abstract}
+
+\keywords{DLRM, Compute Express Link (CXL), Cache Coherence, Memory Pooling, Embedding Tables}
+
+\maketitle
+
+\section{Introduction}
+% Outline only (to be filled in)
+\begin{itemize}
+  \item {[TODO: Introduce the Deep Learning Recommendation Model (DLRM) architecture and explain why embedding tables scale to terabytes, are inefficient to replicate in HBM, and dominate training execution time.]}
+  \item {[TODO: Introduce Compute Express Link (CXL) and shared memory pooling as a lower-cost DRAM alternative to custom chips with dedicated HBM, and state the core research question and contributions.]}
+\end{itemize}
+
+\section{Related Work}
+
+\subsection{CXL Interconnects and Pooled Memory Architectures}
+Compute Express Link (CXL) is an open industry interconnect built over the PCIe physical layer that provides low-latency load/store memory semantics and asymmetric hardware cache coherence across CPUs, accelerators, and memory devices~\cite{dassharma2024cxl}. Across its three sub-protocols---\texttt{CXL.io}, \texttt{CXL.cache}, and \texttt{CXL.mem}---CXL has evolved from single-node memory expansion (CXL~1.0/1.1) and single-switch device pooling (CXL~2.0) to multi-level switched fabrics supporting Global Fabric-Attached Memory (GFAM/GFD) in CXL~3.0~\cite{dassharma2024cxl}. Crucially, CXL~3.0 introduces a Back-Invalidation (\texttt{BISnp}/\texttt{BIRsp}) channel that enables a memory controller or pool directory to recall or invalidate cached lines across multiple independent hosts using a MESI-style protocol, while also supporting near-memory processing near pooled DRAM~\cite{dassharma2024cxl}. As Das Sharma et al.~\cite{dassharma2024cxl} note, however, CXL enforces directory-mediated coherence without direct peer-to-peer cache-to-cache forwarding; moreover, switch traversals and retimers raise round-trip access latencies (projected around 250~ns through a CXL switch, with 64--128~GB/s raw bandwidth per $\times 16$ Gen5/Gen6 link), making hardware coherence most effective for read-mostly sharing while motivating alternative coherence strategies or near-memory compute for write-heavy workloads.
+
+In the context of Deep Learning Recommendation Model (DLRM) workloads, prior pooled-memory designs largely avoid hardware cache coherence altogether. Inference-oriented systems such as CLAY place embedding tables in CXL memory and map them as uncacheable, while near-memory pooling (NMP) architectures such as ReCXL and RecDM offload multi-hot bag reductions directly to processing logic inside the memory pool so GPUs never cache embedding rows. Extending an uncacheable pool to synchronous multi-GPU training forces every embedding row to cross the CXL links each step, whereas pure NMP provides no benefit on one-hot features and shifts pressure to internal pool memory bandwidth. Our work directly evaluates this design space for multi-GPU DLRM training over a CXL~3.0 pool, comparing uncacheable pooling, software-managed caching, hardware coherence, and near-memory pooling in a unified framework.
+
+\subsection{Coherence Overheads and Hybrid Protocols on CXL Pools}
+Recent studies demonstrate that naively applying CXL~3.0's strict single-writer-multiple-reader coherence to write-shared workloads introduces substantial performance penalties. In distributed OLTP transaction processing, CtXnL~\cite{wang2025ctxnl} shows that vanilla CXL MESI coherence degrades throughput by $2.51\times$ relative to a local-DRAM oracle due to two bottlenecks: (1) two-round-trip remote cache signaling through the G-FAM controller on dirty misses (making coherent accesses $1.44\times$--$1.85\times$ slower than direct G-FAM reads), and (2) centralized snoop-filter capacity and conflict evictions. To address this, CtXnL introduces a hardware-software hybrid coherence primitive that maintains strict CXL coherence for metadata while isolating uncommitted record writes in node-private views and synchronizing them only at transaction commit (\texttt{GSync}), improving throughput by up to $2.08\times$~\cite{wang2025ctxnl}.
+
+In a complementary direction, Xing and Barbalace~\cite{xing2025rethinking} analyze the tradeoff between CXL~3.0 hardware-managed coherence (direct cacheline access via Back-Invalidation) and software-managed coherence (page replication/distributed shared memory). Their characterization shows that neither mechanism is universally optimal: software page replication excels when remote CXL switch latency is high and accesses are read-dominant, whereas hardware coherence outperforms page replication on write-intensive shared pages where software invalidations become prohibitive, even though hardware directories face scalability challenges at terabyte capacities~\cite{xing2025rethinking}. They propose OS-level Adaptive Coherence Management to dynamically switch Virtual Memory Areas (VMAs) between hardware and software coherence using runtime profiling.
+
+Our system shares the core philosophy of tailoring CXL coherence to application semantics, but addresses synchronous DLRM training rather than OLTP transactions or general-purpose OS address spaces. First, sparse embedding lookups scatter randomly across terabyte tables at 512-byte row granularity, so coarse 4~KB OS page replication as in~\cite{xing2025rethinking} would incur severe false sharing. Second, unlike CtXnL~\cite{wang2025ctxnl}, which relies on transactional isolation and still broadcasts invalidations upon commit, synchronous gradient updates are mathematically commutative additions. We exploit this property via in-pool delta merging ($+\Delta$) at the pool controller, allowing multiple GPUs to update shared rows with zero invalidation traffic and without per-node view-translation tables. Furthermore, our comparison between hardware MESI with deltas and lookahead software-managed caching provides a domain-specific counterpart to~\cite{xing2025rethinking}: because a DLRM data loader knows future batches in advance, software scheduling avoids reactive page-fault storms and narrows the gap with hardware coherence.
+
+\subsection{Exploiting Temporal Privacy in Coherence Protocols}
+A foundational insight in multiprocessor coherence optimization is that many memory blocks accessed by multiple processors over an application's lifetime are actually \emph{temporally private}---used exclusively by a single core during a given execution phase or between thread migrations. Ros et al.~\cite{ros2013temporal} demonstrate that static or coarse-grained OS private-shared classification mislabels temporally private data as permanently shared; by using TLB-to-TLB snooping and 2-bit decay counters to predict near-future access and reclassify pages bidirectionally between private and shared, their temporal-aware mechanism increases detected private pages from 43\% to 74\%, removes up to 78\% of directory entries when coherence is deactivated for private blocks, and improves execution time by 13\%--17\%~\cite{ros2013temporal}.
+
+Our workload characterization reveals an analogous temporal-privacy property in multi-GPU DLRM training at embedding-row granularity: on Criteo~1TB batches across eight GPUs, roughly 80\% of the embedding rows touched in a training step are used by only a single GPU, with sole ownership shifting dynamically across steps. Static model-parallel sharding cannot adapt to this shifting per-step locality without migrating ownership, whereas an uncacheable CXL pool forfeits it by forcing repeated fetches and writebacks. Like Ros et al.~\cite{ros2013temporal}, our design leverages hardware coherence to keep temporally private rows cached locally without bus traffic and transitions them seamlessly when another GPU accesses them. However, rather than relying solely on passive hardware detection at 4~KB page granularity, our system \emph{actively amplifies} row-level temporal privacy across consecutive steps via software sample placement---grouping training samples that touch overlapping rows onto the same GPU without altering the summed gradient---while resolving the remaining truly shared rows through commutative in-pool delta updates.
+
+\section{Design}
+% Outline only (to be filled in)
+\subsection{Design Space Overview}
+\begin{itemize}
+  \item {[TODO: Introduce the 8-GPU synchronous DLRM CXL-pool setup, private vs.\ shared embedding rows, and summarize the four baselines, their limitations, and our chosen optimizations.]}
+\end{itemize}
+
+\subsection{Baseline 1: Uncacheable CLAY-Style Pool}
+\begin{itemize}
+  \item {[TODO: Describe extending uncacheable CLAY pooling to training and its limitation (every GPU fetches/writes every step; $3n-1$ transfers on shared rows).]}
+\end{itemize}
+
+\subsection{Baseline 2: CXL Pool and Software-Managed Cache}
+\begin{itemize}
+  \item {[TODO: Describe data-loader lookahead caching of private rows and its limitations (lookahead/window bandwidth overhead, loader-enforced correctness).]}
+\end{itemize}
+
+\subsection{Baseline 3: CXL with Hardware Coherence}
+\begin{itemize}
+  \item {[TODO: Describe MESI coherence with a pool-side directory and its limitation (no cache-to-cache forwarding in CXL causes sequential ownership moves and invalidation traffic on shared rows).]}
+\end{itemize}
+
+\subsection{Baseline 4: Pure NMP and Hybrid NMP with GPU Bag Cache}
+\begin{itemize}
+  \item {[TODO: Describe near-memory pooling (ReCXL/RecDM-style) and whole-bag caching hybrid, plus their limitations (no benefit on one-hot lookups, internal pool memory bandwidth bottleneck).]}
+\end{itemize}
+
+\subsection{Proposed Optimizations}
+\begin{itemize}
+  \item {[TODO: Detail Sample Placement, Commutative Delta Writebacks ($+\Delta$ adder and pool-mediated downgrades), and Data Deduplication.]}
+\end{itemize}
+
+\section{Methodology and Verification}
+% Outline only (to be filled in)
+\subsection{Cycle-Accurate Simulation (SimCXL and gem5)}
+\begin{itemize}
+  \item {[TODO: Describe SimCXL/gem5 setup and the C++ patches to the gem5/Ruby memory model (how hardware-level coherence is modified to support delta requests and pool-mediated downgrades, and how each component is changed).]}
+\end{itemize}
+
+\subsection{Dataset Preparation}
+\begin{itemize}
+  \item {[TODO: Describe scripts used to chunk and sample Criteo training datasets to generate one-hot and multi-hot traces simulating real workloads.]}
+\end{itemize}
+
+\subsection{Analytical Dataflow and Link Timing Model}
+\begin{itemize}
+  \item {[TODO: Describe the detailed Python model of dataflow and link-level timing, breaking down the components of the link model and how step timing is analyzed across phases.]}
+\end{itemize}
+
+\subsection{Experimental Infrastructure}
+\begin{itemize}
+  \item {[TODO: Describe running simulations on the Great Lakes HPC cluster (Slurm jobs, configurations, and verification checks).]}
+\end{itemize}
+
+\section{Results}
+% Outline only (to be filled in)
+\subsection{One-Hot vs.\ Multi-Hot Workloads}
+\begin{itemize}
+  \item {[TODO: Present one-hot (26 lookups/sample) vs.\ multi-hot (214 lookups/sample) comparisons across CLAY baseline, SW Cache, MESI + Deltas, NMP + Dedup, and NVLink reference, plus port-count and placement sensitivity.]}
+\end{itemize}
+
+\section{Conclusions}
+% Outline only (to be filled in)
+\begin{itemize}
+  \item {[TODO: Summarize how adding coherence and commutative delta updates onto a shared CXL pool reduces memory costs while maintaining high performance for DLRM training.]}
+  \item {[TODO: Discuss CXL pooling with coherence as a competitive alternative to custom accelerators such as MTIA with stronger cost-performance.]}
+\end{itemize}
+
+\section*{Team Member Contributions}
+% Outline only (to be filled in)
+\begin{itemize}
+  \item \textbf{Shreyas Narayanan:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Shaun Gupte:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Bangyan Huang:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Brinda Kapani:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Rongbang Li:} {[TODO: Specify specific contributions.]}
+\end{itemize}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
+
