@@ -12,7 +12,7 @@
 \begin{document}
 
 \title{Improving Performance for Cost-Effective DLRM Training}
-\subtitle{EECS 570: Parallel Computer Architecture --- Final Project Report}
+\subtitle{EECS 570: Parallel Computer Architecture}
 
 \author{Shreyas Narayanan}
 \affiliation{%
@@ -57,8 +57,33 @@
 \renewcommand{\shortauthors}{Narayanan et al.}
 
 \begin{abstract}
-[TODO: Summarize the embedding-table capacity and cost bottleneck in DLRM training, our coherent shared CXL memory pool design (MESI coherence, commutative gradient deltas, and sample placement), key simulation/modeling methodology, and headline speedups over baselines.]
-\end{abstract}
+    Deep Learning Recommendation Model (DLRM) training stores terabyte-sized embedding
+    tables that greatly exceed single-GPU HBM capacity, forcing production systems to
+    over-allocate GPUs solely for their memory. Placing these embedding tables in a
+    shared Compute Express Link (CXL) DDR5 memory pool reduces their memory cost by
+    $3$--$5\times$ per gigabyte. This may pose some problems, as leaving the pool
+    uncacheable quickly overwhelms CXL bandwidth during synchronous multi-GPU training,
+    while conventional hardware coherence creates costly multi-hop invalidation traffic.
+
+    In this paper, we design and evaluate a lower-cost, high-performance CXL memory pool
+    architecture that combines greedy software sample placement to increase per-GPU row
+    privacy and temporal locality, MESI hardware coherence to maintain write exclusivity
+    on private rows in GPU caches and reduce CXL traffic, commutative gradient delta
+    writebacks that are merged in place at the pool controller, and near-memory pooling
+    with deduplication for multi-hot training.
+
+    We evaluate this proposed architecture using the Criteo~1TB training dataset across 8
+    GPUs through a SimCXL/gem5 simulation and a link-level model. We compare our system
+    against three alternatives: an uncacheable CLAY-style CXL pool, a software-managed
+    CXL cache, and a sharded system using NVLink over multiple GPUs.
+
+    MESI + Deltas achieves a $2.2\times$ speedup over CLAY on one-hot lookups and
+    $2.3\times$ on multi-hot lookups, while outperforming software-managed caching by
+    $1.2\times$--$1.5\times$. On multi-hot workloads, NMP + Dedup achieves a $19\times$
+    speedup over CLAY. While sharding over NVLink remains $3.3\times$ faster on one-hot
+    embedding traffic, our CXL pool narrows the gap at $3$--$5\times$ lower memory cost
+    per gigabyte.
+    \end{abstract}
 
 \keywords{DLRM, Compute Express Link (CXL), Cache Coherence, Memory Pooling, Embedding Tables}
 
@@ -109,9 +134,27 @@ Our workload characterization reveals an analogous temporal-privacy property in 
 
 \section{Design}
 \subsection{Design Space Overview}
-\begin{itemize}
-  \item {[TODO: Introduce the 8-GPU synchronous DLRM setup, private vs.\ shared embedding rows, and summarize the three baselines (uncacheable CLAY-style pool, software-managed cache, and ideal sharded NVLink reference) alongside our optimized pooled designs (MESI + CoUP, NMP, sample placement, and deduplication).]}
-\end{itemize}
+We consider 8 GPUs performing synchronous DLRM training with embedding tables stored in a shared CXL~3.0 memory pool connected through a CXL switch. In each training step, every GPU reads the 512-byte embedding rows required by its assigned samples, executes the dense MLP layers and gradient computation, and updates those rows before the next step. A row accessed by only one GPU in a step is \emph{private}, while a row accessed by multiple GPUs is \emph{shared}. On Criteo~1TB (65,536 samples per step across 26 tables), roughly 80\% of the ${\sim}165{,}000$ rows touched in a one-hot step are temporally private to a single GPU, while the remaining ${\sim}20\%$ are skewed hot rows shared by up to all 8 GPUs; under multi-hot batches (214 lookups per sample), the footprint grows to ${\sim}2.8$~million rows per step.
+
+Pooled memory architectures for DLRM training differ along two main axes: where a row may be cached between steps, and how updates to shared rows are combined across GPUs. We evaluate three baselines to anchor this space: an uncacheable CLAY-style pool, a software-managed lookahead cache, and an ideal model-parallel system sharded across GPU HBM over NVLink. Building on these baselines, we introduce our optimized CXL pool mechanisms: hardware MESI coherence with Commutative Updates (CoUP), greedy software sample placement to amplify row privacy, and near-memory pooling (NMP) with deduplication for multi-hot bags. Table~\ref{tab:design-space} summarizes the per-row CXL transfer cost of each pooled design.
+
+\begin{table}[t]
+\caption{CXL transfers per step for one embedding row (private row reused by the same GPU vs.\ row shared by $n$ GPUs).}
+\label{tab:design-space}
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Design & Private Row & Shared by $n$ GPUs \\
+\midrule
+1. Uncacheable CLAY pool & 2 & $3n - 1$ \\
+2. Software-managed cache & 0 (in window) & $2n$ \\
+3. Sharded NVLink (ref.) & \multicolumn{2}{c}{Local HBM + NVLink all-to-all} \\
+Plain MESI (CXL) & 0 & $3n - 2$ (serial) \\
+MESI + CoUP (ours) & 0 & $2n$ (parallel) \\
+Near-memory pooling & \multicolumn{2}{c}{2 vectors per bag} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Baseline 1: Uncacheable CLAY-Style Pool}
 CLAY places embedding tables in CXL memory for inference and avoids coherence by mapping pooled memory as uncacheable. Extended to synchronous 8-GPU training, no GPU retains rows across steps: every accessed 512-byte row is fetched from the pool in the forward pass and written back in the backward pass. For a row shared by $n$ GPUs, all $n$ GPUs read the row, $n-1$ publish their gradients to the pool, and the remaining GPU collects those gradients, combines them with its own, and writes back the updated row.
@@ -129,14 +172,43 @@ As an upper bound on communication performance, we model an ideal model-parallel
 Although NVLink sharding minimizes communication time, it is constrained by HBM capacity and cost. Holding 2~TB of production embedding tables in GPU HBM (${\sim}\$390$/GB) costs roughly $\$780{,}000$ and requires ${\sim}17$ extra H100-class GPUs solely for memory capacity, whereas CXL-pooled DRAM is $4$--$10\times$ cheaper per GB. Static sharding also cannot adapt to Criteo's shifting per-step locality, where ${\sim}80\%$ of touched rows are private to one GPU in a step but change owners across steps, still forcing all-to-all transfers for remote shards. Once tables exceed a single NVLink domain and spill across nodes over network cards (${\sim}25$~GB/s per GPU), all-to-all performance drops sharply.
 
 \subsection{Optimized Design: Hardware Coherence (MESI) with Commutative Updates (CoUP)}
-\begin{itemize}
-  \item {[TODO: Describe MESI hardware coherence with a pool-side directory, its serialized $3n-2$ ownership-handoff bottleneck on shared rows without cache-to-cache forwarding, and how Commutative Updates (CoUP / $+\Delta$ in-pool merging + pool-mediated downgrades) reduce shared-row traffic to $2n$ parallel transfers.]}
-\end{itemize}
+    In order to exploit row-level temporal locality to reduce latency without relying on a software-managed lookahead window, we add hardware-managed MESI coherence with a pool-side
+    directory.
 
-\subsection{Optimized Design: Near-Memory Pooling (NMP) and Hybrid Bag Cache}
-\begin{itemize}
-  \item {[TODO: Describe near-memory pooling (ReCXL/RecDM-style) and whole-bag caching hybrid, how NMP collapses multi-hot bag transfers to two vectors per bag, and its tradeoffs on one-hot lookups and internal pool memory bandwidth.]}
-\end{itemize}
+    Embedding table accesses can generally be split up into two categories: private and shared row read/write operations. When a single GPU reads or writes a row, which accounts for
+    80\% of accesses per step in the Criteo~1TB dataset, the baseline directory-based MESI protocol grants it exclusive ownership over that row, allowing it to cache the row locally.
+    Because of this, both forward-pass reads and backward-pass gradient updates are local to the GPU, incurring no additional coherence traffic or invalidations. However, if a row is
+    shared by up to $N$ GPUs, the aforementioned baseline MESI protocol will degrade performance significantly because CXL~3.0 implements hardware coherence without cache-to-cache
+    forwarding. This means that if all of the $N$ writers are looking to update their shared row, they must each acquire ownership sequentially through the directory, during which each
+    of the $N$ writers must invalidate all other copies, write to their local row, and then write back to the pool as another GPU requests write permissions. Quantitatively, this
+    process generates $3N - 2$ row transfers plus a massive amount of invalidation traffic.
+
+    We can eliminate this limitation of MESI by exploiting a key principle of stochastic gradient descent: the fact that updates are mathematically commutative additions. This allows us to implement Commutative Updates (CoUP) through two modifications on top of the base MESI protocol: delta updates and downgrade recalls. For shared rows during the backward pass, rather than performing a local write,
+    we can opt to send a gradient instead as a \texttt{DELTA} message and drop the local row in the GPU. On the pool side, an adder merges all of the $N$ incoming deltas into the row in
+    place, generating zero coherence traffic and zero ownership changes. This allows us to reduce the $3N - 2$ transfers incurred with base MESI to $2N$ transfers instead with no
+    invalidation storms. If we have a private row that we want to transition into being shared, we can use a downgrade recall during which the owner writes back its dirty line and
+    invalidates its local copy so that it cannot retain stale data across subsequent delta merges./
+
+\subsection{Optimized Design: Sample Placement}
+    Since the MESI + CoUP design described in the previous section eliminates CXL traffic for private rows, increasing the fraction of rows that remain temporally local to a single GPU
+    is extremely beneficial and amplifies the previous optimization. Rather than assigning samples contiguously in the order they arrive, we run a greedy placement algorithm that
+    assigns each sample to the GPU with the greatest number of overlapping rows. However, if too many samples are placed on the same GPU, the parallelism of the system is lost and
+    performance suffers greatly. We therefore factor load balancing into our placement policy:
+    \begin{align}
+      g^{*}(s) &= \operatorname*{arg\,max}_{g \,:\, \ell_g < C}
+      \Bigg[
+        \sum_{r \in R(s)} w_r \,\mathbf{1}[g \in A_r]
+        + \beta \sum_{r \in R(s)} \mathbf{1}[g \in P_r]
+        - \lambda \frac{\ell_g}{C}
+      \Bigg], \nonumber \\
+      w_r &= \mathbf{1}[\,c_r \le c_{\max}\,].
+    \end{align}
+    where $R(s)$ is the set of rows sample $s$ looks up, $A_r$ is the set of GPUs already assigned a sample that reads row $r$ in the current step, $P_r$ is the set of GPUs that were
+    the sole updater of $r$ in a prior step, $\ell_g$ is the number of samples already on GPU $g$, $C$ is the per-GPU capacity, and $c_r$ is the number of reads of row $r$ in the step.
+
+    To preserve temporal privacy, as shown above, our affinity policy adds a bonus ($\beta$) toward GPUs that most recently held sole ownership of a given row, keeping temporally
+    private rows on the same GPU. The placer takes roughly 28--41~ms per step on one core, so we run it as a pipeline ahead of training. The cost is that affinity decisions use
+    ownership information that is a few steps old.
 
 \subsection{Optimized Design: Sample Placement and Data Deduplication}
 \begin{itemize}
@@ -145,38 +217,40 @@ Although NVLink sharding minimizes communication time, it is constrained by HBM 
 
 \section{Methodology and Verification}
 
-{
-We use two models of the same training steps. SimCXL, an extension of gem5, runs the modified
-coherence protocol on a sample of each step, which is how we check that
-delta merges and pool-mediated recalls do what we claim. The full step is
-too large for a cycle-level run, and a short request window is limited by
-hop latency, so a high-level Python analytical model times the full batches at published
-link rates. Both tools read the same per-step row maps. The sweeps run as
-Slurm jobs on Great Lakes.}
-% Outline only (to be filled in)
-\subsection{Cycle-Accurate Simulation (SimCXL/gem5)}
-%\begin{itemize}
- % \item {
-The cycle-level runs use SimCXL. We use eight accelerators, each with a private L1 cache, are capable of replaying traces that we generate from the Criteo embedding workload dataset. Each accelerator connects to the shared DRAM pool over CXL, which is modeled with SimCXL's additional features. The players replay a CSV trace of the sampled step and wait at a barrier at the end of each phase. The clock is 2.4 GHz, a line is 64 bytes, and the hop through the pool is 256 cycles each way. The gem5 model runs using the MESI protocol on SimCXL's Ruby memory subsystem in order to represent our described cache coherence policy.
 
-  On top of the provided protocol, we add two request types, implemented with C++ patches to the memory subsystem: \texttt{DELTA} and \texttt{DOWNGRADE}. In the L1, a store to a line the accelerator already owns stays a local write. A store to any other line is sent to the pool as a \texttt{DELTA}. The L1 drops its copy and completes the store when the pool replies. This path is enabled only on the accelerator L1s. The host and the warm-up engines use ordinary stores. If another accelerator requests a line that one accelerator owns, the shared pool recalls that line. A write invalidates the owner and waits for the data. A read sends \texttt{DOWNGRADE}. The owner returns the line and invalidates its copy. The L2 then completes the waiting request.
-  
- % }
-%\end{itemize}
+
+
+{
+We model our system at two different granulaties. SimCXL, an extension of gem5, runs the modified
+coherence protocol on a small part of a training step, which is how we check that
+delta writebacks and hardware coherence work as expected. The full step is
+too large for a cycle-level run, so a high-level Python analytical model times the full batches at specified link rates. Both tools read the same use the same workload trace generated from real production DLRM training.}
+% Outline only (to be filled in)
+
 
 \subsection{Dataset Preparation}
 
 
-We build the traces from the Criteo 1TB click logs. A python script reads the trace cuts it into steps of 65{,}536 examples. Each example has 26 categorical features. A feature value is converted to a row id with a hash function. A missing value is recorded as an empty bag. Each step is stored as indices, offsets, and lengths.
+To measure and validate the performance of our approaches, we built embedding table access traces from the Criteo's 1TB advertisement click logs. These represent a stream of user patterns that would be used to train a production DLRM. A Python script reads the data and cuts it into steps of 65{,}536 examples (we chose this number based on batch sizes for current DLRMs). Each example has 26 categorical features. A feature value is converted to a row id with a hash function. Each step is stored as indices, offsets, and lengths.
 
-Another Python script is used to record, for each step, the rows that were touched and which of the eight GPUs read each row. Each GPU is given a contiguous eighth of the examples. A row is 512 bytes and is issued as eight 64-byte lines. Each step in the trace has four phases, separated by barriers: reads of rows that were not updated in the previous step, reads of rows that were, gradient writes, and the combine. Finally, we generate a second map that assigns examples sharing rows to the same GPU. Sharded traces are generated from the same maps.
+Another Python script is used to record, for each step, the rows that were touched and which of the eight GPUs read each row. Each GPU is 'assigned' a unique, contiguous chunk of the rows. A row is 512 bytes and is issued as eight 64-byte lines. Each step in the trace has four phases: reads of rows that were not updated in the previous step, reads of rows that were, gradient writes, and the combine. Finally, we generate a second map that assigns examples sharing rows to the same GPU. Sharded traces are generated from the same maps.
+
+\subsection{Cycle-Accurate Simulation (SimCXL/gem5)}
+%\begin{itemize}
+ % \item {
+The cycle-level runs use SimCXL with 8 simulated accelerators (GPUs), each with a private L1 cache, which replay traces that we generate from the Criteo embedding workload dataset. Each GPU connects to the shared DRAM pool over CXL, which is modeled as part of the simulator extension. Each GPU within the simulator replays a trace of a training step, each of which is divided into four phases. The system is clocked at 2.4 GHz, a cache line is specified to be 64 bytes, and the hop through the pool is 256 cycles each way. The gem5 model runs using the MESI protocol on SimCXL's Ruby memory subsystem in order to represent our described cache coherence policy.
+
+  On top of the provided MESI protocol, we implement an option for the delta writeback approach we highlight. This is implemented with a C++ patches to the memory subsystem of SimCXL. For this mode, in the L1 cache for each GPU, a store to a line the accelerator already owns stays a local write (in typical MESI fashion). A store to any other line is sent to the pool as a delta. The writer's L1 cache then invalidates its own copy to remain coherent. 
+ % }
+%\end{itemize}
+
 
 % For multi-hot lookups, \texttt{multihot.py} expands each one-hot id into the MLPerf DLRM-DCNv2 bag, 214 lookups per example instead of 26. The extra rows come from a hash of the table, the id, and the slot in the bag. The cycle-level runs use the one-hot sample. The link model uses both the one-hot and multi-hot traces.
 
 \subsection{Analytical Dataflow and Link Timing Model}
-The link performance model times a full step from the same per-step row maps used to build the traces. A Python script walks those maps one step at a time. For the design under test, it fills a byte matrix (table highlighting which bytes are moving where) with four phases. The rows and columns are the eight GPUs and the pool, and each entry is the number of bytes one of them sends to another in that phase. A separate rule for each design decides which transfers are entered: reads, gradients, deltas, bag vectors, or GPU-to-GPU exchanges (for the model meant to mimic current production systems).
+In addition to our cycle-accurate model, we also model more complex features with bespoke Python analysis to measure the time it takes to move data across the system link. The link performance model times a full step from generated workload traces. A Python script is fed the trace, and for the design under test, it fills a table highlighting which bytes are moving where. The rows and columns are the eight GPUs and the pool, and each entry is the number of bytes one of them sends to another in that phase. A separate rule for each design decides which transfers are entered: reads, gradients, deltas, bag vectors, or GPU-to-GPU exchanges (for the model meant to mimic current production systems).
 
-Each transfer is then scaled to a wire size. In the gem5 comparison, a 512-byte row is eight lines, and each line contributes an 8-byte request or acknowledgement and 72 bytes of data. In the full-batch runs, a sharded message is an 8-byte index plus the row, a CXL message is charged per 64-byte line, and a host-memory message is one bulk copy of the row with 10\% overhead.
+Each data transfer in the byte table is sliced into multiple transfers constrained by the system bandwidth. Both here and in the gem5 comparison, a 512-byte row is eight lines, and each line contributes an 8-byte request or acknowledgment and 72 bytes of data. In the full-batch runs, a sharded message is an 8-byte index plus the row, a CXL message is charged per 64-byte line, and a host-memory message is one bulk copy of the row with 10\% overhead.
 
 The system is measured on a fixed set of links. Each GPU has an uplink and a downlink. The pool has one input link and one output link, each sized as the number of pool ports times one GPU port. A transfer from a GPU to the pool uses that GPU's uplink and the pool's input link, and the reply uses the pool's output link and the GPU's downlink. Transfers that share a link split the bandwidth still free on it. The model fixes the rate on the most loaded link, gives any leftover bandwidth to the other transfers, and advances to the next transfer that finishes, repeating until every byte in the phase has arrived. That moment is the phase time. The step time is the sum of the four phase times, averaged over the steps after a warm-up period. The default GPU port is 63\,GB/s. The sharded runs repeat the same matrices at 25, 50, 300, and 450\,GB/s per GPU.
 \subsection{Experimental Infrastructure}
@@ -202,11 +276,13 @@ By eliminating extra GPU compute and avoiding custom hardware costs, adding cohe
 \section*{Team Member Contributions}
 % Outline only (to be filled in)
 \begin{itemize}
-  \item \textbf{Shreyas Narayanan:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Shreyas Narayanan:} {Helped with setting up the initial research, simulation environment, developing optimizations, editing gem5/SimCXL to handle MESI+Commutative delta updates, gathering results, and writing the abstract, optimization sections and results for the paper}
   \item \textbf{Shaun Gupte:} {[TODO: Specify specific contributions.]}
   \item \textbf{Bangyan Huang:} {[TODO: Specify specific contributions.]}
   \item \textbf{Brinda Kapani:} Helped with initial research, preparing for the milestone, cleaning up code, synthesizing project findings for the poster, and writing the introduction and conclusion sections in the paper
-  \item \textbf{Rongbang Li:} {[TODO: Specify specific contributions.]}
+  \item \textbf{Rongbang Li:} Helped with initial research, preparing
+for the milestone, cleaning up code, synthesizing project
+findings for the poster, and writing the related-work section of the paper.
 \end{itemize}
 
 \bibliographystyle{ACM-Reference-Format}
