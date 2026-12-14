@@ -4,10 +4,23 @@
 %%
 \documentclass[sigconf,nonacm]{acmart}
 \usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{patterns}
+% Colors for the results chart (Figure 2)
+\definecolor{clayTint}{HTML}{F2C6B5}
+\definecolor{swTint}{HTML}{B5CDE6}
+\definecolor{oursTint}{HTML}{CBE0C0}
+\definecolor{oursRow}{HTML}{F3F9F0}
+\definecolor{oursAccent}{HTML}{6E9F5E}
+\definecolor{nmpTint}{HTML}{F7E5B4}
+\definecolor{refGray}{HTML}{64748B}
+\definecolor{darkTxt}{HTML}{334155}
+\definecolor{trackBg}{HTML}{F8FAFC}
+\definecolor{trackBrd}{HTML}{D5DDE5}
 
 \AtBeginDocument{%
   \providecommand\BibTeX{{%
-    Bib\TeX}}}
+Bib\TeX}}}
 
 \begin{document}
 
@@ -57,42 +70,40 @@
 \renewcommand{\shortauthors}{Narayanan et al.}
 
 \begin{abstract}
-    Deep Learning Recommendation Model (DLRM) training stores terabyte-sized embedding
-    tables that greatly exceed single-GPU HBM capacity, forcing production systems to
-    over-allocate GPUs solely for their memory. Placing these embedding tables in a
-    shared Compute Express Link (CXL) DDR5 memory pool reduces their memory cost by
-    $3$--$5\times$ per gigabyte. This may pose some problems, as leaving the pool
-    uncacheable quickly overwhelms CXL bandwidth during synchronous multi-GPU training,
-    while conventional hardware coherence creates costly multi-hop invalidation traffic.
+Deep Learning Recommendation Model (DLRM) training stores terabyte-sized embedding
+tables that greatly exceed single-GPU HBM capacity, forcing production systems to
+over-allocate GPUs solely for their memory. Placing these embedding tables in a
+shared Compute Express Link (CXL) DDR5 memory pool reduces their memory cost by
+$3$--$5\times$ per gigabyte. This may pose some problems, as leaving the pool
+uncacheable quickly overwhelms CXL bandwidth during synchronous multi-GPU training,
+while conventional hardware coherence creates costly multi-hop invalidation traffic.
 
-    In this paper, we design and evaluate a lower-cost, high-performance CXL memory pool
-    architecture that combines greedy software sample placement to increase per-GPU row
-    privacy and temporal locality, MESI hardware coherence to maintain write exclusivity
-    on private rows in GPU caches and reduce CXL traffic, commutative gradient delta
-    writebacks that are merged in place at the pool controller, and near-memory pooling
-    with deduplication for multi-hot training.
+In this paper, we design and evaluate a lower-cost, high-performance CXL memory pool
+architecture that combines greedy software sample placement to increase per-GPU row
+privacy and temporal locality, MESI hardware coherence to maintain write exclusivity
+on private rows in GPU caches and reduce CXL traffic, commutative gradient delta
+writebacks that are merged in place at the pool controller, and near-memory pooling
+with deduplication for multi-hot training.
 
-    We evaluate this proposed architecture using the Criteo~1TB training dataset across 8
-    GPUs through a SimCXL/gem5 simulation and a link-level model. We compare our system
-    against three alternatives: an uncacheable CLAY-style CXL pool, a software-managed
-    CXL cache, and a sharded system using NVLink over multiple GPUs.
+We evaluate this proposed architecture using the Criteo~1TB training dataset across 8
+GPUs through a SimCXL/gem5 simulation and a link-level model. We compare our system
+against three alternatives: an uncacheable CLAY-style CXL pool, a software-managed
+CXL cache, and a sharded system using NVLink over multiple GPUs.
 
-    MESI + Deltas achieves a $2.2\times$ speedup over CLAY on one-hot lookups and
-    $2.3\times$ on multi-hot lookups, while outperforming software-managed caching by
-    $1.2\times$--$1.5\times$. On multi-hot workloads, NMP + Dedup achieves a $19\times$
-    speedup over CLAY. While sharding over NVLink remains $3.3\times$ faster on one-hot
-    embedding traffic, our CXL pool narrows the gap at $3$--$5\times$ lower memory cost
-    per gigabyte.
-    \end{abstract}
+MESI + Deltas with sample placement achieves a $2.2\times$ speedup over CLAY on one-hot lookups and
+$1.8\times$ on multi-hot lookups, while outperforming software-managed caching by
+$1.2\times$--$1.5\times$. On multi-hot workloads, NMP + Dedup achieves a $15\times$
+speedup over CLAY. While sharding over NVLink remains $3.3\times$ faster on one-hot
+embedding traffic, our CXL pool narrows the gap at $3$--$5\times$ lower memory cost
+per gigabyte.
+\end{abstract}
 
 \keywords{DLRM, Compute Express Link (CXL), Cache Coherence, Memory Pooling, Embedding Tables}
 
 \maketitle
 
 \section{Introduction}
-% Outline only (to be filled in)
-
-A Deep Learning Recommendation Model (DLRM) is a neural network built for handling personalization and recommendation tasks. DLRM training is a unique machine learning workload that requires a large amount of FLOPS, but it also needs to store and move large rows of embedding tables used in one part of this model. During this bottlenecked step of DLRM training, we need to read a row from the large embedding table, use it to compute a gradient update, and write it back to the table. Sparse categorical data, such as user IDs, search queries, and device types, are stored in embedding table rows and are mapped to dense numerical vectors that neural networks can compute with. Those dense embedding vectors are paired with the output of the bottom MLP via pairwise dot products to capture relationships between data. While a DLRM's MLP layers usually take up only a few megabytes, embedding tables account for over 99\% of the model's total memory footprint~\cite{naumov2019dlrm}, scaling from 100s of GB to almost 10TB ~\cite{ambati2025dissecting}. GPU to GPU sharing is low; only $\sim$5\% of the table is shared between GPUs. To complement these design choices, the embedding table is split among GPUs that each have their own dedicated high bandwidth memory (HBM) because no single GPU has enough HBM to store the entire model. 
+A Deep Learning Recommendation Model (DLRM) is a neural network built for handling personalization and recommendation tasks. DLRM training is a unique machine learning workload that requires a large amount of FLOPS, but it also needs to store and move large rows of embedding tables used in one part of this model. During this bottlenecked step of DLRM training, we need to read a row from the large embedding table, use it to compute a gradient update, and write it back to the table. Sparse categorical data, such as user IDs, search queries, and device types, are stored in embedding table rows and are mapped to dense numerical vectors that neural networks can compute with. Those dense embedding vectors are paired with the output of the bottom MLP via pairwise dot products to capture relationships between data. While a DLRM's MLP layers usually take up only a few megabytes, embedding tables account for over 99\% of the model's total memory footprint~\cite{naumov2019dlrm}, scaling from hundreds of GB to almost 10~TB~\cite{ambati2025dissecting}. To complement these design choices, the embedding table is split among GPUs that each have their own dedicated high bandwidth memory (HBM) because no single GPU has enough HBM to store the entire model.
 \begin{figure}[H]
     \centering
     \IfFileExists{Screenshot 2026-12-12 at 10.33.59 AM.png}{%
@@ -105,7 +116,7 @@ A Deep Learning Recommendation Model (DLRM) is a neural network built for handli
 \end{figure}
 As a consequence, if companies like Meta want to increase their embedding table size, they have to buy more GPUs to get more HBM storage. In current systems, this memory capacity problem is solved in two ways: custom accelerators that optimize for communication, and large amounts of HBM for each accelerator. Between custom ASICs and large amounts of HBM, this solution is exceptionally costly.
 
-To alleviate this cost, we propose a solution that replaces the custom hardware and large amounts of HBM with GPUs connected to a shared Compute Express Link (CXL) memory pool, leveraging standard DRAM that is roughly 3--5$\times$ cheaper per gigabyte~\cite{trendforce2024hbm}. Because GPUs only share a small fraction of data, we can add this cheap, scalable memory pool to solve the memory capacity problem. The baseline version of our solution loses a large amount of performance versus existing architectures; how do we close the gap by mitigating the negatives of hardware coherence? In this paper, we implemented and tested the following optimizations:
+To alleviate this cost, we propose a solution that replaces the custom hardware and large amounts of HBM with GPUs connected to a shared Compute Express Link (CXL) memory pool, leveraging standard DRAM that is roughly 3--5$\times$ cheaper per gigabyte~\cite{trendforce2024hbm}. Because GPUs only share a small fraction of data, we can add this cheap, scalable memory pool to solve the memory capacity problem. However, the baseline version of our solution loses a large amount of performance versus existing architectures; how do we close the gap by mitigating the negatives of hardware coherence? In this paper, we implemented and tested the following optimizations:
 \begin{itemize}
   \item We use the MESI coherency protocol to keep table rows coherent and reduce write backs between GPU and the pool.
   \item Instead of writing back entire rows, due to the nature of SGD (gradient descent algorithm), we can write back `gradient deltas', avoiding unnecessary invalidations and thrashing of rows for the fraction of data that is shared between GPUs.
@@ -115,28 +126,22 @@ To alleviate this cost, we propose a solution that replaces the custom hardware 
 
 \section{Related Work}
 
-\subsection{CXL Interconnects and Pooled Memory Architectures}
-Compute Express Link (CXL) is an open industry interconnect built over the PCIe physical layer that provides low-latency load/store memory semantics and asymmetric hardware cache coherence across CPUs, accelerators, and memory devices~\cite{dassharma2024cxl}. Across its three sub-protocols---\texttt{CXL.io}, \texttt{CXL.cache}, and \texttt{CXL.mem}---CXL has evolved from single-node memory expansion (CXL~1.0/1.1) and single-switch device pooling (CXL~2.0) to multi-level switched fabrics supporting Global Fabric-Attached Memory (GFAM/GFD) in CXL~3.0~\cite{dassharma2024cxl}. Crucially, CXL~3.0 introduces a Back-Invalidation (\texttt{BISnp}/\texttt{BIRsp}) channel that enables a memory controller or pool directory to recall or invalidate cached lines across multiple independent hosts using a MESI-style protocol, while also supporting near-memory processing near pooled DRAM~\cite{dassharma2024cxl}. As Das Sharma et al.~\cite{dassharma2024cxl} note, however, CXL enforces directory-mediated coherence without direct peer-to-peer cache-to-cache forwarding; moreover, switch traversals and retimers raise round-trip access latencies (projected around 250~ns through a CXL switch, with 64--128~GB/s raw bandwidth per $\times 16$ Gen5/Gen6 link), making hardware coherence most effective for read-mostly sharing while motivating alternative coherence strategies or near-memory compute for write-heavy workloads.
+\noindent\textbf{CXL Memory Pooling and DLRM.}
+Compute Express Link (CXL) provides load/store memory semantics and cache coherence over PCIe~\cite{dassharma2024cxl}. Starting with CXL~3.0, switched fabrics can expose shared memory pools across multiple hosts using a Back-Invalidation (\texttt{BISnp}/\allowbreak\texttt{BIRsp}) channel, allowing a pool-side directory to enforce MESI coherence. However, CXL coherence is directory-mediated and lacks direct peer-to-peer cache forwarding, which makes write-heavy sharing expensive over switched links~\cite{dassharma2024cxl}. Prior CXL designs for recommendation models avoid hardware coherence altogether: CLAY~\cite{yun2024clay} maps embedding tables as uncacheable for inference, while near-memory pooling (NMP) systems such as ReCXL~\cite{liu2024recxl} and RecDM~\cite{wang2026recdm} sum multi-hot bags inside the memory pool. Extending uncacheable pooling to training forces repeated traffic for every row, whereas pure NMP gives no compression on one-hot lookups.
 
-In the context of Deep Learning Recommendation Model (DLRM) workloads, prior pooled-memory designs largely avoid hardware cache coherence altogether. Inference-oriented systems such as CLAY place embedding tables in CXL memory and map them as uncacheable, while near-memory pooling (NMP) architectures such as ReCXL and RecDM offload multi-hot bag reductions directly to processing logic inside the memory pool so GPUs never cache embedding rows. Extending an uncacheable pool to synchronous multi-GPU training forces every embedding row to cross the CXL links each step, whereas pure NMP provides no benefit on one-hot features and shifts pressure to internal pool memory bandwidth. Our work directly evaluates this design space for multi-GPU DLRM training over a CXL~3.0 pool, comparing uncacheable pooling, software-managed caching, hardware coherence, and near-memory pooling in a unified framework.
+\smallskip\noindent\textbf{Coherence Overheads on CXL Pools.}
+Recent studies confirm that applying standard CXL~3.0 MESI to write-shared data causes high coherence overhead. For distributed OLTP databases, CtXnL~\cite{wang2025ctxnl} shows that vanilla CXL coherence suffers from two-round-trip remote cache signaling through the memory pool, and mitigates this by isolating uncommitted record writes in node-private views and synchronizing them only at transaction commit. Xing and Barbalace~\cite{xing2025rethinking} compare CXL~3.0 hardware coherence against software-managed page replication, finding that page replication helps on read-heavy workloads while hardware coherence handles frequent writes better.
 
-\subsection{Coherence Overheads and Hybrid Protocols on CXL Pools}
-Recent studies demonstrate that naively applying CXL~3.0's strict single-writer-multiple-reader coherence to write-shared workloads introduces substantial performance penalties. In distributed OLTP transaction processing, CtXnL~\cite{wang2025ctxnl} shows that vanilla CXL MESI coherence degrades throughput by $2.51\times$ relative to a local-DRAM oracle due to two bottlenecks: (1) two-round-trip remote cache signaling through the G-FAM controller on dirty misses (making coherent accesses $1.44\times$--$1.85\times$ slower than direct G-FAM reads), and (2) centralized snoop-filter capacity and conflict evictions. To address this, CtXnL introduces a hardware-software hybrid coherence primitive that maintains strict CXL coherence for metadata while isolating uncommitted record writes in node-private views and synchronizing them only at transaction commit (\texttt{GSync}), improving throughput by up to $2.08\times$~\cite{wang2025ctxnl}.
+Our design also tailors CXL coherence to workload structure, but targets synchronous DLRM training. Because DLRM accesses 512-byte rows sparsely across terabyte tables, 4~KB page replication~\cite{xing2025rethinking} would incur severe false sharing. Unlike CtXnL~\cite{wang2025ctxnl}, which still broadcasts invalidations at commit time, SGD gradient updates are commutative additions: our MESI + CoUP design (Section~3.5) merges shared-row deltas in place at the pool controller with zero invalidations.
 
-In a complementary direction, Xing and Barbalace~\cite{xing2025rethinking} analyze the tradeoff between CXL~3.0 hardware-managed coherence (direct cacheline access via Back-Invalidation) and software-managed coherence (page replication/distributed shared memory). Their characterization shows that neither mechanism is universally optimal: software page replication excels when remote CXL switch latency is high and accesses are read-dominant, whereas hardware coherence outperforms page replication on write-intensive shared pages where software invalidations become prohibitive, even though hardware directories face scalability challenges at terabyte capacities~\cite{xing2025rethinking}. They propose OS-level Adaptive Coherence Management to dynamically switch Virtual Memory Areas (VMAs) between hardware and software coherence using runtime profiling.
-
-Our system shares the core philosophy of tailoring CXL coherence to application semantics, but addresses synchronous DLRM training rather than OLTP transactions or general-purpose OS address spaces. First, sparse embedding lookups scatter randomly across terabyte tables at 512-byte row granularity, so coarse 4~KB OS page replication as in~\cite{xing2025rethinking} would incur severe false sharing. Second, unlike CtXnL~\cite{wang2025ctxnl}, which relies on transactional isolation and still broadcasts invalidations upon commit, synchronous gradient updates are mathematically commutative additions. We exploit this property via in-pool delta merging ($+\Delta$) at the pool controller, allowing multiple GPUs to update shared rows with zero invalidation traffic and without per-node view-translation tables. Furthermore, our comparison between hardware MESI with deltas and lookahead software-managed caching provides a domain-specific counterpart to~\cite{xing2025rethinking}: because a DLRM data loader knows future batches in advance, software scheduling avoids reactive page-fault storms and narrows the gap with hardware coherence.
-
-\subsection{Exploiting Temporal Privacy in Coherence Protocols}
-A foundational insight in multiprocessor coherence optimization is that many memory blocks accessed by multiple processors over an application's lifetime are actually \emph{temporally private}---used exclusively by a single core during a given execution phase or between thread migrations. Ros et al.~\cite{ros2013temporal} demonstrate that static or coarse-grained OS private-shared classification mislabels temporally private data as permanently shared; by using TLB-to-TLB snooping and 2-bit decay counters to predict near-future access and reclassify pages bidirectionally between private and shared, their temporal-aware mechanism increases detected private pages from 43\% to 74\%, removes up to 78\% of directory entries when coherence is deactivated for private blocks, and improves execution time by 13\%--17\%~\cite{ros2013temporal}.
-
-Our workload characterization reveals an analogous temporal-privacy property in multi-GPU DLRM training at embedding-row granularity: on Criteo~1TB batches across eight GPUs, roughly 80\% of the embedding rows touched in a training step are used by only a single GPU, with sole ownership shifting dynamically across steps. Static model-parallel sharding cannot adapt to this shifting per-step locality without migrating ownership, whereas an uncacheable CXL pool forfeits it by forcing repeated fetches and writebacks. Like Ros et al.~\cite{ros2013temporal}, our design leverages hardware coherence to keep temporally private rows cached locally without bus traffic and transitions them seamlessly when another GPU accesses them. However, rather than relying solely on passive hardware detection at 4~KB page granularity, our system \emph{actively amplifies} row-level temporal privacy across consecutive steps via software sample placement---grouping training samples that touch overlapping rows onto the same GPU without altering the summed gradient---while resolving the remaining truly shared rows through commutative in-pool delta updates.
+\smallskip\noindent\textbf{Temporal Privacy in Coherence Protocols.}
+In chip multiprocessors, Ros et al.~\cite{ros2013temporal} show that many memory blocks touched by multiple cores over time are actually private within a given execution phase, and track this temporal privacy in TLBs to reclassify pages between private and shared. We observe an analogous pattern at row granularity in DLRM training, where most rows touched in a step are used by a single GPU even though ownership shifts across steps (Section~3.1). Whereas Ros et al.~\cite{ros2013temporal} passively detect page-level privacy in hardware, we use MESI to keep temporally private rows cached on their current GPU and add greedy sample placement (Section~3.6) to increase row-level privacy across consecutive steps.
 
 \section{Design}
 \subsection{Design Space Overview}
 We consider 8 GPUs performing synchronous DLRM training with embedding tables stored in a shared CXL~3.0 memory pool connected through a CXL switch. In each training step, every GPU reads the 512-byte embedding rows required by its assigned samples, executes the dense MLP layers and gradient computation, and updates those rows before the next step. A row accessed by only one GPU in a step is \emph{private}, while a row accessed by multiple GPUs is \emph{shared}. On Criteo~1TB (65,536 samples per step across 26 tables), roughly 80\% of the ${\sim}165{,}000$ rows touched in a one-hot step are temporally private to a single GPU, while the remaining ${\sim}20\%$ are skewed hot rows shared by up to all 8 GPUs; under multi-hot batches (214 lookups per sample), the footprint grows to ${\sim}2.8$~million rows per step.
 
-Pooled memory architectures for DLRM training differ along two main axes: where a row may be cached between steps, and how updates to shared rows are combined across GPUs. We evaluate three baselines to anchor this space: an uncacheable CLAY-style pool, a software-managed lookahead cache, and an ideal model-parallel system sharded across GPU HBM over NVLink. Building on these baselines, we introduce our optimized CXL pool mechanisms: hardware MESI coherence with Commutative Updates (CoUP), greedy software sample placement to amplify row privacy, near-memory pooling (NMP) with deduplication for multi-hot bags, and dynamic scheduling to route lookups between MESI + CoUP and NMP based on bag size and reuse. Table~\ref{tab:design-space} summarizes the per-row CXL transfer cost of each pooled design.
+Pooled memory architectures for DLRM training differ along two main axes: where a row may be cached between steps, and how updates to shared rows are combined across GPUs. We evaluate three baselines to anchor this space: an uncacheable CLAY-style pool, a software-managed lookahead cache, and an ideal model-parallel system sharded across GPU HBM over NVLink. Building on these baselines, we introduce our optimized CXL pool mechanisms: hardware MESI coherence with Commutative Updates (CoUP)~\cite{zhang2015coup}, greedy software sample placement to amplify row privacy, and near-memory pooling (NMP) with deduplication for multi-hot bags. Table~\ref{tab:design-space} summarizes the per-row CXL transfer cost of each pooled design.
 
 \begin{table}[t]
 \caption{CXL transfers per step for one embedding row (private row reused by the same GPU vs.\ row shared by $n$ GPUs).}
@@ -144,20 +149,20 @@ Pooled memory architectures for DLRM training differ along two main axes: where 
 \centering\small
 \begin{tabular}{@{}lcc@{}}
 \toprule
-Design & Private Row & Shared by $n$ GPUs \\
+Design & Private row & Shared ($n$ GPUs) \\
 \midrule
-1. Uncacheable CLAY pool & 2 & $3n - 1$ \\
-2. Software-managed cache & 0 (in window) & $2n$ \\
-3. Sharded NVLink (ref.) & \multicolumn{2}{c}{Local HBM + NVLink all-to-all} \\
-Plain MESI (CXL) & 0 & $3n - 2$ (serial) \\
+CLAY-style pool & 2 & $3n - 1$ \\
+SW-managed cache & 0 (window) & $2n$ \\
+NVLink (ref.) & \multicolumn{2}{c}{no pool traffic} \\
+Plain MESI & 0 & $3n - 2$ (serial) \\
 MESI + CoUP (ours) & 0 & $2n$ (parallel) \\
-Near-memory pooling & \multicolumn{2}{c}{2 vectors per bag} \\
+NMP & \multicolumn{2}{c}{2 vectors per bag} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{Baseline 1: Uncacheable CLAY-Style Pool}
-CLAY places embedding tables in CXL memory for inference and avoids coherence by mapping pooled memory as uncacheable. Extended to synchronous 8-GPU training, no GPU retains rows across steps: every accessed 512-byte row is fetched from the pool in the forward pass and written back in the backward pass. For a row shared by $n$ GPUs, all $n$ GPUs read the row, $n-1$ publish their gradients to the pool, and the remaining GPU collects those gradients, combines them with its own, and writes back the updated row.
+CLAY~\cite{yun2024clay} places embedding tables in CXL memory for inference and avoids coherence by mapping pooled memory as uncacheable. Extended to synchronous 8-GPU training, no GPU retains rows across steps: every accessed 512-byte row is fetched from the pool in the forward pass and written back in the backward pass. For a row shared by $n$ GPUs, all $n$ GPUs read the row, $n-1$ publish their gradients to the pool, and the remaining GPU collects those gradients, combines them with its own, and writes back the updated row.
 
 This design pays the cost of sharing even when no sharing occurs. On Criteo~1TB, roughly 80\% of the ${\sim}165{,}000$ rows touched in a one-hot step are private to a single GPU and frequently reused across consecutive steps, with the active private working set fitting in ${\sim}100$~MB (${\sim}200{,}000$ rows) per GPU. Leaving the pool uncacheable discards this locality and forces two CXL transfers per private row each step, while shared rows incur $3n-1$ transfers ($n$ reads, $n-1$ gradient writes, $n-1$ gradient reads, and one final store). All traffic crosses the pool's links, which scales sharply on multi-hot workloads (${\sim}2.8$~million rows per step) and saturates pool port bandwidth.
 
@@ -169,124 +174,251 @@ Because correctness depends on the loader's schedule rather than the memory syst
 \subsection{Baseline 3: Sharded All-to-All over NVLink}
 As an upper bound on communication performance, we model an ideal model-parallel baseline in which embedding tables are statically sharded across the 8 GPUs' local HBM and linked by intra-node NVLink (300~GB/s per direction per GPU, compared to ${\sim}63$~GB/s for a PCIe Gen5 $\times 16$ CXL port). Each GPU looks up rows on its local shard and exchanges deduplicated or pooled vectors in the forward pass, and corresponding gradients in the backward pass, via an all-to-all collective. Because every row has one fixed home GPU, there is no coherence overhead and no pool-link contention.
 
-Although NVLink sharding minimizes communication time, it is constrained by HBM capacity and cost. Holding 2~TB of production embedding tables in GPU HBM (${\sim}\$390$/GB) costs roughly $\$780{,}000$ and requires ${\sim}17$ extra H100-class GPUs solely for memory capacity, whereas CXL-pooled DRAM is $4$--$10\times$ cheaper per GB. Static sharding also cannot adapt to Criteo's shifting per-step locality, where ${\sim}80\%$ of touched rows are private to one GPU in a step but change owners across steps, still forcing all-to-all transfers for remote shards. Once tables exceed a single NVLink domain and spill across nodes over network cards (${\sim}25$~GB/s per GPU), all-to-all performance drops sharply.
+Although NVLink sharding minimizes communication time, it is constrained by HBM capacity and cost. Holding 2~TB of production embedding tables in GPU HBM (${\sim}\$390$/GB) costs roughly $\$780{,}000$ and requires ${\sim}17$ extra H100-class GPUs solely for memory capacity, whereas CXL-pooled DRAM is $3$--$5\times$ cheaper per GB~\cite{trendforce2024hbm}. Once tables exceed a single NVLink domain and spill across nodes over network cards (${\sim}25$~GB/s per GPU), all-to-all performance drops sharply.
 
 \subsection{Optimized Design: Hardware Coherence (MESI) with Commutative Updates (CoUP)}
-    In order to exploit row-level temporal locality to reduce latency without relying on a software-managed lookahead window, we add hardware-managed MESI coherence with a pool-side
-    directory.
+In order to exploit row-level temporal locality to reduce latency without relying on a software-managed lookahead window, we add hardware-managed MESI coherence with a pool-side
+directory.
 
-    Embedding table accesses can generally be split up into two categories: private and shared row read/write operations. When a single GPU reads or writes a row, which accounts for
-    80\% of accesses per step in the Criteo~1TB dataset, the baseline directory-based MESI protocol grants it exclusive ownership over that row, allowing it to cache the row locally.
-    Because of this, both forward-pass reads and backward-pass gradient updates are local to the GPU, incurring no additional coherence traffic or invalidations. However, if a row is
-    shared by up to $N$ GPUs, the aforementioned baseline MESI protocol will degrade performance significantly because CXL~3.0 implements hardware coherence without cache-to-cache
-    forwarding. This means that if all of the $N$ writers are looking to update their shared row, they must each acquire ownership sequentially through the directory, during which each
-    of the $N$ writers must invalidate all other copies, write to their local row, and then write back to the pool as another GPU requests write permissions. Quantitatively, this
-    process generates $3N - 2$ row transfers plus a massive amount of invalidation traffic.
+Embedding table accesses can generally be split up into two categories: private and shared row read/write operations. When a single GPU reads or writes a row, which is the case for
+roughly 80\% of the rows touched per step in the Criteo~1TB dataset, the baseline directory-based MESI protocol grants it exclusive ownership over that row, allowing it to cache the row locally.
+Because of this, once the row is cached, both forward-pass reads and backward-pass gradient updates are local to the GPU, incurring no additional coherence traffic or invalidations. However, if a row is
+shared by up to $N$ GPUs, the aforementioned baseline MESI protocol will degrade performance significantly because CXL~3.0 implements hardware coherence without cache-to-cache
+forwarding. This means that if all of the $N$ writers are looking to update their shared row, they must each acquire ownership sequentially through the directory, during which each
+of the $N$ writers must invalidate all other copies, write to their local row, and then write back to the pool as another GPU requests write permissions. Quantitatively, this
+process generates $3N - 2$ row transfers plus a massive amount of invalidation traffic.
 
-    We can eliminate this limitation of MESI by exploiting a key principle of stochastic gradient descent: the fact that updates are mathematically commutative additions. This allows us to implement Commutative Updates (CoUP) through two modifications on top of the base MESI protocol: delta updates and downgrade recalls. For shared rows during the backward pass, rather than performing a local write,
-    we can opt to send a gradient instead as a \texttt{DELTA} message and drop the local row in the GPU. On the pool side, an adder merges all of the $N$ incoming deltas into the row in
-    place, generating zero coherence traffic and zero ownership changes. This allows us to reduce the $3N - 2$ transfers incurred with base MESI to $2N$ transfers instead with no
-    invalidation storms. If we have a private row that we want to transition into being shared, we can use a downgrade recall during which the owner writes back its dirty line and
-    invalidates its local copy so that it cannot retain stale data across subsequent delta merges./
+We can eliminate this limitation of MESI by exploiting a key principle of stochastic gradient descent: the fact that updates are mathematically commutative additions. COUP~\cite{zhang2015coup} exploits this property in shared-memory multiprocessors by letting several private caches hold update-only permission to a line and merging their buffered updates when the line is read. We adapt the idea to a CXL pool as Commutative Updates (CoUP), merging updates at the pool controller instead of in the GPU caches, through two modifications on top of the base MESI protocol: delta updates and downgrade recalls. For shared rows during the backward pass, rather than performing a local write,
+we can opt to send a gradient instead as a \texttt{DELTA} message and drop the local row in the GPU. On the pool side, an adder merges all of the $N$ incoming deltas into the row in
+place, generating zero coherence traffic and zero ownership changes. This allows us to reduce the $3N - 2$ transfers incurred with base MESI to $2N$ transfers instead with no
+invalidation storms. If we have a private row that we want to transition into being shared, we can use a downgrade recall during which the owner writes back its dirty line and
+invalidates its local copy so that it cannot retain stale data across subsequent delta merges.
 
 \subsection{Optimized Design: Sample Placement}
-    Since the MESI + CoUP design described in the previous section eliminates CXL traffic for private rows, increasing the fraction of rows that remain temporally local to a single GPU
-    is extremely beneficial and amplifies the previous optimization. Rather than assigning samples contiguously in the order they arrive, we run a greedy placement algorithm that
-    assigns each sample to the GPU with the greatest number of overlapping rows. However, if too many samples are placed on the same GPU, the parallelism of the system is lost and
-    performance suffers greatly. We therefore factor load balancing into our placement policy:
-    \begin{align}
-      g^{*}(s) &= \operatorname*{arg\,max}_{g \,:\, \ell_g < C}
-      \Bigg[
-        \sum_{r \in R(s)} w_r \,\mathbf{1}[g \in A_r]
-        + \beta \sum_{r \in R(s)} \mathbf{1}[g \in P_r]
-        - \lambda \frac{\ell_g}{C}
-      \Bigg], \nonumber \\
-      w_r &= \mathbf{1}[\,c_r \le c_{\max}\,].
-    \end{align}
-    where $R(s)$ is the set of rows sample $s$ looks up, $A_r$ is the set of GPUs already assigned a sample that reads row $r$ in the current step, $P_r$ is the set of GPUs that were
-    the sole updater of $r$ in a prior step, $\ell_g$ is the number of samples already on GPU $g$, $C$ is the per-GPU capacity, and $c_r$ is the number of reads of row $r$ in the step.
+Since the MESI + CoUP design described in the previous section eliminates CXL traffic for private rows a GPU already holds, increasing the fraction of rows that remain temporally local to a single GPU
+is extremely beneficial and amplifies the previous optimization. Rather than assigning samples contiguously in the order they arrive, we run a greedy placement algorithm that
+assigns each sample to the GPU with the greatest number of overlapping rows. However, if too many samples are placed on the same GPU, the parallelism of the system is lost and
+performance suffers greatly. We therefore factor load balancing into our placement policy:
+\begin{equation}
+\begin{split}
+g^{*}(s) = \operatorname*{arg\,max}_{g \,:\, \ell_g < C}
+\Big[ & \sum_{r \in R(s)} w_r \,\mathbf{1}[g \in A_r] \\
+& + \beta \sum_{r \in R(s)} \mathbf{1}[g \in P_r]
+- \lambda \frac{\ell_g}{C} \Big],
+\end{split}
+\end{equation}
+where $R(s)$ is the set of rows sample $s$ looks up, $w_r = \mathbf{1}[c_r \le c_{\max}]$ ignores rows read more than $c_{\max}$ times in the step, $A_r$ is the set of GPUs already assigned a sample that reads row $r$ in the current step, $P_r$ is the set of GPUs that were
+the sole updater of $r$ in a prior step, $\ell_g$ is the number of samples already on GPU $g$, and $C$ is the per-GPU capacity.
 
-    To preserve temporal privacy, as shown above, our affinity policy adds a bonus ($\beta$) toward GPUs that most recently held sole ownership of a given row, keeping temporally
-    private rows on the same GPU. The placer takes roughly 28--41~ms per step on one core, so we run it as a pipeline ahead of training. The cost is that affinity decisions use
-    ownership information that is a few steps old.
+To preserve temporal privacy, as shown above, our affinity policy adds a bonus ($\beta$) toward GPUs that most recently held sole ownership of a given row, keeping temporally
+private rows on the same GPU. The placer takes roughly 28--41~ms per step on one core, so we run it as a pipeline ahead of training. The cost is that affinity decisions use
+ownership information that is a few steps old.
 
-\subsection{Optimized Design: Dynamic Scheduling Between MESI + CoUP and NMP}
-Neither MESI + CoUP nor near-memory pooling (NMP) is optimal across all DLRM features. Because MESI + CoUP caches temporally private rows on the GPU, it eliminates CXL traffic on small and one-hot lookups, running roughly $2\times$ faster than deduplicated NMP on one-hot Criteo batches where NMP has nothing to aggregate and still transfers two vectors per lookup. On large multi-hot bags, however, NMP sums all $L$ rows inside the memory pool and transfers only two vectors over CXL regardless of bag size $L$, whereas row-level caching must move individual rows across the link on misses or shared updates. Production recommendation models mix both regimes within a single step: in the MLPerf DLRM-DCNv2 multi-hot configuration over Criteo's 26 tables, 11 tables remain strictly one-hot ($L = 1$), 5 tables use small bags ($L \in \{2, 3\}$), and the remaining 10 tables span medium-to-large bags up to $L = 100$ rows.
+\subsection{Optimized Design: Near-Memory Pooling (NMP) and Hybrid Bag Cache}
+While the previously described optimizations work well on one-hot lookups, production models typically use multi-hot lookups, in which each feature sums a bag of many rows (214
+lookups per sample, or 2.8~million rows per step). Transferring rows under large bag sizes can quickly saturate the CXL links and GPU caches because of the large amount of data
+being moved. Following prior near-memory pooling (NMP) designs such as ReCXL~\cite{liu2024recxl} and RecDM~\cite{wang2026recdm}, we reduce the effect these bags have on latency by offloading the embedding-bag reduction and
+gradient addition logic to the pool side of the system.
 
-To capture both advantages in one architecture, we dynamically schedule each feature lookup or bag between GPU-cached MESI + CoUP and pool-side NMP according to bag size $L$ and per-GPU temporal reuse. One-hot and small-bag features, as well as private bags whose consecutive single-GPU reuse amortizes fetching their $L$ rows, are routed to MESI + CoUP so GPUs cache and update them locally with zero CXL traffic. Large bags and bags shared across multiple GPUs in the same step are offloaded to NMP at the pool, sending only bag indices and a single pooled vector in each direction. Correctness across the two paths follows directly from our protocol: a pool-side NMP gradient scatter-add is the multi-row generalization of a CoUP \texttt{DELTA} update, so transitioning a cached row or bag back to NMP simply triggers a pool-mediated downgrade recall from the prior owner before pool-side pooling and updates proceed.
+During the forward pass, each GPU sends the 8-byte row indices of a bag, allowing the pool to gather the rows, sum them, and return a 512-byte pooled vector. During the backward
+pass, each GPU sends one 512-byte gradient vector to the pool, which adds it to the rows contained in the bag. This greatly reduces traffic over the CXL links, since per bag we only
+move two vectors and the indices, regardless of how large the bag is. MESI + CoUP and NMP are complementary in this way: the former reduces latency for one-hot lookups, while the
+latter does the same for multi-hot lookups.
 
-Routing small-bag tables through MESI + CoUP while offloading large multi-hot tables to NMP also reduces internal pool DRAM bandwidth pressure on tables that stay resident in GPU caches. On our synthetic multi-hot Criteo trace, where popular large bags are shared across GPUs and rare bags seldom repeat consecutively, only ${\sim}8\%$ of multi-hot bag uses qualify for whole-bag GPU promotion (delivering up to a $1.13\times$ improvement over pure NMP). Scheduling dynamically at the feature and bag level therefore preserves MESI + CoUP's caching win on one-hot and small-bag tables without giving up NMP's reduction efficiency on large multi-hot bags.
+\subsection{Optimized Design: Data Deduplication}
+In a single training step, many samples assigned to the same GPU reference the exact same embedding rows or multi-hot bags. On the Criteo~1TB dataset, 1.5~million one-hot lookups
+per step can be represented by only 297{,}000 unique (GPU, row) pairs, and sample placement reduces this number further to 213{,}500. By reducing the amount of duplicated data that
+is requested, we can cut latency by a large margin.
 
-\subsection{Optimized Design: Sample Placement and Data Deduplication}
-\begin{itemize}
-  \item {[TODO: Detail greedy software Sample Placement (amplifying per-step temporal privacy without altering the summed gradient) and Data Deduplication across lookups within a batch.]}
-\end{itemize}
+We implement this by deduplicating requests on each GPU before they are sent to the pool. The GPU checks whether several of its samples contain the same bag of rows, and if so, it
+sends the bag to the pool only once. During the forward pass, the pool returns a single pooled vector for the bag, and the GPU reuses it for all of its samples that contain the bag.
+During the backward pass, the GPU adds up the gradients from those samples and sends a single combined gradient vector back to the pool.
+
+Deduplication is especially beneficial in conjunction with NMP. In raw NMP, bags that recur frequently across samples are sent, pooled, and returned once for every sample that uses
+them. Since NMP sends only one vector to and from the pool per bag, each duplicated bag wastes link bandwidth. Deduplicating bags removes these repeated exchanges and, in our link
+model, reduces NMP embedding traffic from 4.35~ms to 0.81~ms per step.
 
 \section{Methodology and Verification}
-
-
-
-
-{
-We model our system at two different granulaties. SimCXL, an extension of gem5, runs the modified
-coherence protocol on a small part of a training step, which is how we check that
-delta writebacks and hardware coherence work as expected. The full step is
-too large for a cycle-level run, so a high-level Python analytical model times the full batches at specified link rates. Both tools read the same use the same workload trace generated from real production DLRM training.}
-% Outline only (to be filled in)
-
+We model our system at two granularities. SimCXL~\cite{wang2025cohet}, an extension of gem5~\cite{binkert2011gem5}, runs the modified coherence protocol on a small part of a training step, which is how we check that delta writebacks and hardware coherence work as expected. The full step is too large for a cycle-level run, so a high-level Python analytical model times the full batches at specified link rates. Both tools use the same workload traces, generated from real production DLRM training data.
 
 \subsection{Dataset Preparation}
-
-
-To measure and validate the performance of our approaches, we built embedding table access traces from the Criteo's 1TB advertisement click logs. These represent a stream of user patterns that would be used to train a production DLRM. A Python script reads the data and cuts it into steps of 65{,}536 examples (we chose this number based on batch sizes for current DLRMs). Each example has 26 categorical features. A feature value is converted to a row id with a hash function. Each step is stored as indices, offsets, and lengths.
+To measure and validate the performance of our approaches, we built embedding table access traces from the Criteo's 1TB advertisement click logs~\cite{criteo1tb}. These represent a stream of user patterns that would be used to train a production DLRM. A Python script reads the data and cuts it into steps of 65{,}536 examples (we chose this number based on batch sizes for current DLRMs). Each example has 26 categorical features. A feature value is converted to a row id with a hash function. Each step is stored as indices, offsets, and lengths.
 
 Another Python script is used to record, for each step, the rows that were touched and which of the eight GPUs read each row. Each GPU is 'assigned' a unique, contiguous chunk of the rows. A row is 512 bytes and is issued as eight 64-byte lines. Each step in the trace has four phases: reads of rows that were not updated in the previous step, reads of rows that were, gradient writes, and the combine. Finally, we generate a second map that assigns examples sharing rows to the same GPU. Sharded traces are generated from the same maps.
 
 \subsection{Cycle-Accurate Simulation (SimCXL/gem5)}
-%\begin{itemize}
- % \item {
 The cycle-level runs use SimCXL with 8 simulated accelerators (GPUs), each with a private L1 cache, which replay traces that we generate from the Criteo embedding workload dataset. Each GPU connects to the shared DRAM pool over CXL, which is modeled as part of the simulator extension. Each GPU within the simulator replays a trace of a training step, each of which is divided into four phases. The system is clocked at 2.4 GHz, a cache line is specified to be 64 bytes, and the hop through the pool is 256 cycles each way. The gem5 model runs using the MESI protocol on SimCXL's Ruby memory subsystem in order to represent our described cache coherence policy.
 
-  On top of the provided MESI protocol, we implement an option for the delta writeback approach we highlight. This is implemented with a C++ patches to the memory subsystem of SimCXL. For this mode, in the L1 cache for each GPU, a store to a line the accelerator already owns stays a local write (in typical MESI fashion). A store to any other line is sent to the pool as a delta. The writer's L1 cache then invalidates its own copy to remain coherent. 
- % }
-%\end{itemize}
-
+  On top of the provided MESI protocol, we implement an option for the delta writeback approach we highlight. This is implemented with C++ patches to the memory subsystem of SimCXL. For this mode, in the L1 cache for each GPU, a store to a line the accelerator already owns stays a local write (in typical MESI fashion). A store to any other line is sent to the pool as a delta. The writer's L1 cache then invalidates its own copy to remain coherent.
 
 % For multi-hot lookups, \texttt{multihot.py} expands each one-hot id into the MLPerf DLRM-DCNv2 bag, 214 lookups per example instead of 26. The extra rows come from a hash of the table, the id, and the slot in the bag. The cycle-level runs use the one-hot sample. The link model uses both the one-hot and multi-hot traces.
 
 \subsection{Analytical Dataflow and Link Timing Model}
-In addition to our cycle-accurate model, we also model more complex features with bespoke Python analysis to measure the time it takes to move data across the system link. The link performance model times a full step from generated workload traces. A Python script is fed the trace, and for the design under test, it fills a table highlighting which bytes are moving where. The rows and columns are the eight GPUs and the pool, and each entry is the number of bytes one of them sends to another in that phase. A separate rule for each design decides which transfers are entered: reads, gradients, deltas, bag vectors, or GPU-to-GPU exchanges (for the model meant to mimic current production systems).
+In addition to our cycle-accurate model, we also model more complex features with bespoke Python analysis to measure the time it takes to move data across the system link. The link performance model times a full step from generated workload traces, which would be too slow for cycle-accurate simulation. A Python script is fed the trace, and for the design under test, it fills a table highlighting which bytes are moving where. The rows and columns are the eight GPUs and the pool, and each entry is the number of bytes one of them sends to another in that phase. A separate rule for each design decides which transfers are entered: reads, gradients, deltas, bag vectors, or GPU-to-GPU exchanges (for the model meant to mimic current production systems).
+Each step in the model is divided into four phases: reading rows that were not updated in the previous step, reading rows that were updated in the previous step, gradient/delta writebacks, and then any remaining writes that need to occur. The byte sizes for each model is determined by the sizes used in the gem5 simulation, and additional metadata used for other modes (e.g. GPU-to-GPU) is accounted for on a per experiment basis.
+The system is measured on a fixed set of links. Each GPU has an uplink and a downlink. The pool has one input link and one output link, each sized as the number of pool ports times one GPU port. A transfer from a GPU to the pool uses that GPU's uplink and the pool's input link, and the reply uses the pool's output link and the GPU's downlink.
+Transfers that share a link split the bandwidth still free on it. The model fixes the rate on the most loaded link, gives any leftover bandwidth to the other transfers, and advances to the next transfer that finishes, repeating until every byte in the phase has arrived. The step time is the sum of the four phase times, averaged over the steps after a warm-up period. 
 
-Each data transfer in the byte table is sliced into multiple transfers constrained by the system bandwidth. Both here and in the gem5 comparison, a 512-byte row is eight lines, and each line contributes an 8-byte request or acknowledgment and 72 bytes of data. In the full-batch runs, a sharded message is an 8-byte index plus the row, a CXL message is charged per 64-byte line, and a host-memory message is one bulk copy of the row with 10\% overhead.
+% The default GPU port is 63\,GB/s. The sharded runs repeat the same matrices at 25, 50, 300, and 450\,GB/s per GPU.
 
-The system is measured on a fixed set of links. Each GPU has an uplink and a downlink. The pool has one input link and one output link, each sized as the number of pool ports times one GPU port. A transfer from a GPU to the pool uses that GPU's uplink and the pool's input link, and the reply uses the pool's output link and the GPU's downlink. Transfers that share a link split the bandwidth still free on it. The model fixes the rate on the most loaded link, gives any leftover bandwidth to the other transfers, and advances to the next transfer that finishes, repeating until every byte in the phase has arrived. That moment is the phase time. The step time is the sum of the four phase times, averaged over the steps after a warm-up period. The default GPU port is 63\,GB/s. The sharded runs repeat the same matrices at 25, 50, 300, and 450\,GB/s per GPU.
 \subsection{Experimental Infrastructure}
 The dataset preparation, the cycle-level runs, and the link-model runs were Slurm jobs on Great Lakes, on the \texttt{standard} partition. The simulator build and the Criteo batches were stored on scratch. One job builds the gem5 binary with the modified protocol. Replay jobs launch that binary on one trace per accelerator. The link-model jobs run the Python timing script over the full-batch row maps. A sampled gem5 step takes about a minute.
 
 \section{Results}
-% Outline only (to be filled in)
+Unless noted otherwise, results come from the link model with an 8-port pool. The CLAY-style baseline assigns samples in file order. The software-managed cache and MESI + CoUP include sample placement; NMP + Dedup does not.
+
+\subsection{Contribution of Each Mechanism}
+In gem5, adding each mechanism to the CLAY-style pool reduces the latency. Sample placement alone gives $1.8\times$, MESI coherence raises it to $2.6\times$, and CoUP brings the total to $3.2\times$. The benefit of CoUP is primarily a latency effect. In the link model, which accounts only for bytes and bandwidth, CoUP reduces one-hot traffic by 12\% (238 to 208\,MB per step) but leaves step time unchanged against plain MESI (381 vs.\ 383\,$\mu$s); its gain appears in gem5, where it removes the serial ownership transfers that plain MESI needs for shared rows.
+
 \subsection{One-Hot vs.\ Multi-Hot Workloads}
-\begin{itemize}
-  \item {[TODO: Present one-hot (26 lookups/sample) vs.\ multi-hot (214 lookups/sample) comparisons across CLAY baseline, SW Cache, MESI + Deltas, NMP + Dedup, and NVLink reference, plus port-count and placement sensitivity.]}
-\end{itemize}
+\begin{figure}[t]
+  \centering
+  \resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm, y=1cm]
+
+  \def\bx{4.55}
+  \def\bw{4.65}
+  \def\bh{0.42}
+
+  % --- SECTION 1: ONE-HOT ---
+  \node[anchor=west, font=\large\bfseries, text=black] at (0, 8.95)
+    {One-Hot (26 lookups/sample $\cdot$ 8 CXL Ports, ms)};
+  \draw[black, line width=0.85pt] (0, 8.68) -- (12.8, 8.68);
+
+  % Row 1: CLAY Baseline (851)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (0.12, 8.15) {CLAY Baseline};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 8.15-\bh/2) rectangle (\bx+\bw, 8.15+\bh/2);
+  \filldraw[fill=clayTint, draw=black, line width=0.6pt] (\bx, 8.15-\bh/2) rectangle (\bx+2.1998, 8.15+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (9.40, 8.15) {0.851 ms (1.0$\times$)};
+
+  % Row 2: SW Cache (464)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (0.12, 7.35) {SW Cache};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 7.35-\bh/2) rectangle (\bx+\bw, 7.35+\bh/2);
+  \filldraw[fill=swTint, draw=black, line width=0.6pt] (\bx, 7.35-\bh/2) rectangle (\bx+1.7291, 7.35+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (9.40, 7.35) {0.464 ms (1.8$\times$)};
+
+  % Row 3: MESI + Deltas (381) - Highlighted
+  \fill[oursRow] (0, 6.21) rectangle (12.8, 6.89);
+  \fill[oursAccent] (0, 6.21) rectangle (0.08, 6.89);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (0.16, 6.55) {MESI + Deltas};
+  \draw[trackBrd, fill=white, line width=0.4pt] (\bx, 6.55-\bh/2) rectangle (\bx+\bw, 6.55+\bh/2);
+  \filldraw[fill=oursTint, draw=black, line width=0.65pt] (\bx, 6.55-\bh/2) rectangle (\bx+1.5761, 6.55+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (9.40, 6.55) {0.381 ms (2.2$\times$)};
+
+  % Row 4: NMP + Dedup (811) - Highlighted
+  \fill[oursRow] (0, 5.43) rectangle (12.8, 6.11);
+  \fill[oursAccent] (0, 5.43) rectangle (0.08, 6.11);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (0.16, 5.77) {NMP + Dedup};
+  \draw[trackBrd, fill=white, line width=0.4pt] (\bx, 5.77-\bh/2) rectangle (\bx+\bw, 5.77+\bh/2);
+  \filldraw[fill=nmpTint, draw=black, line width=0.65pt] (\bx, 5.77-\bh/2) rectangle (\bx+2.1624, 5.77+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (9.40, 5.77) {0.811 ms (1.05$\times$)};
+
+  % Row 5: NVLink Ref (114)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=darkTxt] at (0.12, 4.95) {NVLink Ref (300 GB/s)};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 4.95-\bh/2) rectangle (\bx+\bw, 4.95+\bh/2);
+  \filldraw[pattern=north east lines, pattern color=refGray, draw=black, line width=0.6pt]
+    (\bx, 4.95-\bh/2) rectangle (\bx+0.6396, 4.95+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=darkTxt] at (9.40, 4.95) {0.114 ms};
+
+
+  % --- SECTION 2: MULTI-HOT ---
+  \node[anchor=west, font=\large\bfseries, text=black] at (0, 4.00)
+    {Multi-Hot (214 lookups/sample $\cdot$ 8 CXL Ports, ms)};
+  \draw[black, line width=0.85pt] (0, 3.73) -- (12.8, 3.73);
+
+  % Row 1: CLAY Baseline (15.7)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (0.12, 3.20) {CLAY Baseline};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 3.20-\bh/2) rectangle (\bx+\bw, 3.20+\bh/2);
+  \filldraw[fill=clayTint, draw=black, line width=0.6pt] (\bx, 3.20-\bh/2) rectangle (\bx+4.2471, 3.20+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (9.40, 3.20) {11.9 ms (1.0$\times$)};
+
+  % Row 2: SW Cache (10.3)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (0.12, 2.40) {SW Cache};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 2.40-\bh/2) rectangle (\bx+\bw, 2.40+\bh/2);
+  \filldraw[fill=swTint, draw=black, line width=0.6pt] (\bx, 2.40-\bh/2) rectangle (\bx+4.1350, 2.40+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=black] at (9.40, 2.40) {10.3 ms (1.2$\times$)};
+
+  % Row 3: MESI + Deltas (6.8) - Highlighted
+  \fill[oursRow] (0, 1.26) rectangle (12.8, 1.94);
+  \fill[oursAccent] (0, 1.26) rectangle (0.08, 1.94);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (0.16, 1.60) {MESI + Deltas};
+  \draw[trackBrd, fill=white, line width=0.4pt] (\bx, 1.60-\bh/2) rectangle (\bx+\bw, 1.60+\bh/2);
+  \filldraw[fill=oursTint, draw=black, line width=0.65pt] (\bx, 1.60-\bh/2) rectangle (\bx+3.8127, 1.60+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (9.40, 1.60) {6.8 ms (1.8$\times$)};
+
+  % Row 4: NMP + Dedup (0.81) - Highlighted
+  \fill[oursRow] (0, 0.48) rectangle (12.8, 1.16);
+  \fill[oursAccent] (0, 0.48) rectangle (0.08, 1.16);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (0.16, 0.82) {NMP + Dedup};
+  \draw[trackBrd, fill=white, line width=0.4pt] (\bx, 0.82-\bh/2) rectangle (\bx+\bw, 0.82+\bh/2);
+  \filldraw[fill=nmpTint, draw=black, line width=0.65pt] (\bx, 0.82-\bh/2) rectangle (\bx+2.1615, 0.82+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont\bfseries, text=black] at (9.40, 0.82) {0.81 ms (15$\times$)};
+
+  % Row 5: NVLink Ref (0.15)
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=darkTxt] at (0.12, 0.00) {NVLink Ref (300 GB/s)};
+  \draw[trackBrd, fill=trackBg, line width=0.4pt] (\bx, 0.00-\bh/2) rectangle (\bx+\bw, 0.00+\bh/2);
+  \filldraw[pattern=north east lines, pattern color=refGray, draw=black, line width=0.6pt]
+    (\bx, 0.00-\bh/2) rectangle (\bx+1.0759, 0.00+\bh/2);
+  \node[anchor=west, font=\fontsize{11}{13}\selectfont, text=darkTxt] at (9.40, 0.00) {0.20 ms};
+
+  % Shared logarithmic time axis (same scale for One-Hot and Multi-Hot)
+  \draw[black, line width=0.6pt] (\bx, -0.70) -- (\bx+\bw, -0.70);
+  \draw[black, line width=0.6pt] (\bx+0.5380, -0.70) -- (\bx+0.5380, -0.80);
+  \node[anchor=north, font=\small, text=black] at (\bx+0.5380, -0.80) {0.1};
+  \draw[black, line width=0.6pt] (\bx+2.3250, -0.70) -- (\bx+2.3250, -0.80);
+  \node[anchor=north, font=\small, text=black] at (\bx+2.3250, -0.80) {1};
+  \draw[black, line width=0.6pt] (\bx+4.1120, -0.70) -- (\bx+4.1120, -0.80);
+  \node[anchor=north, font=\small, text=black] at (\bx+4.1120, -0.80) {10};
+  \node[anchor=west, font=\small, text=black] at (\bx+\bw+0.25, -0.95) {ms (log scale)};
+
+\end{tikzpicture}%
+  }
+  \caption{Embedding communication time per step, 8 pool ports. Both panels share one logarithmic time axis. Speedups are relative to the CLAY-style baseline.}
+  \label{fig:results}
+\end{figure}
+
+As Figure~\ref{fig:results} shows, on one-hot lookups MESI + CoUP is the fastest pooled design, at $2.2\times$ faster than the baseline, $1.2\times$ faster than the software-managed
+    cache, and $2\times$ faster than NMP + Dedup. Part of this gain comes from sample placement, which the baseline does not use: a CLAY-style pool given the same placement takes 667\,$\mu$s, so coherent caching alone accounts for $1.75\times$, and without placement on either side MESI + CoUP is $1.2\times$ faster (717 vs.\ 851\,$\mu$s). NMP performs poorly here because one-hot samples have no bags to reduce as each lookup is a single row, so pooling returns a 512-byte
+    vector for every row, which is no less data than fetching the row itself. NMP also cannot cache which means that every accessed row is forced to be moved across the network, as in the baseline, whereas MESI
+    + CoUP updates privately held rows in place: it fetches 21\% fewer rows than the baseline with the same placement (170{,}000 vs.\ 216{,}000 per step) and replaces 216{,}000 row writebacks with 82{,}000 deltas and 11{,}000 recalls, cutting traffic from 386 to 208\,MB per step. NMP + Dedup therefore improves on the baseline by only $1.05\times$ (811\,$\mu$s vs.\
+    851\,$\mu$s).
+
+On multi-hot lookups the ordering reverses. MESI + CoUP is $1.8\times$ faster than the baseline with an unlimited GPU cache (6.8\,ms vs.\ 11.9\,ms) and $1.5\times$ faster than the software-managed cache (10.3\,ms). These are averages over 7 steps after 5 warm-up steps; over a longer window of 16 steps after 12 warm-up steps, the GPU caches fill further and MESI + CoUP takes 8.8\,ms ($1.4\times$). NMP + Dedup is $15\times$ faster than the baseline and $8.4\times$ faster than MESI + CoUP, and adding a GPU-side bag cache gains at most $1.13\times$ more. Because of how our synthetic multi-hot bags are constructed, identical bags recur more often than they would in production, so this speedup is an upper bound; with real bags, NMP + Dedup would land between this figure and the 4.35\,ms of NMP without deduplication. The two approaches are therefore complementary. NVLink sharding remains faster than the best pooled design in both cases, by $3.3\times$ on one-hot and $4.1\times$ on multi-hot lookups, when tables fit in HBM.
+
+\subsection{Sample Placement Sensitivity}
+Table~\ref{tab:lag} shows the cost of running the placer behind training. At a realistic lag of 4--8 steps, placement keeps about two thirds of its ideal benefit ($1.6\times$ vs.\ $1.9\times$).
+
+\begin{table}[t]
+  \caption{MESI + CoUP as placement lags behind training (8 pool ports).}
+  \label{tab:lag}
+  \small
+  \begin{tabular}{lrr}
+    \toprule
+    Placement & Time ($\mu$s) & Speedup \\
+    \midrule
+    None & 728 & $1.0\times$ \\
+    Lag of 1 step (ideal) & 381 & $1.9\times$ \\
+    Lag of 4 steps & 452 & $1.6\times$ \\
+    Lag of 8 steps & 468 & $1.6\times$ \\
+    Lag of 16 steps & 492 & $1.5\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \section{Conclusions}
-% Outline only (to be filled in)
-
 Scaling Deep Learning Recommendation Models (DLRMs) to terabyte-sized embedding tables exposes a severe capacity and cost bottleneck on conventional GPU clusters because of the extra HBM required to store the embedding table. In this paper, we demonstrated that adding the shared CXL memory pool offered 3-5x lower memory cost per gigabyte than HBM~\cite{trendforce2024hbm} and achieved competitive training performance when paired with workload-aware coherence optimizations. Specifically, we attempted to close the performance gap between uncacheable memory pooling and dedicated interconnects through four complementary mechanisms: (1)~\textbf{software sample placement}, which groups samples accessing overlapping rows onto the same GPU; (2)~\textbf{MESI hardware coherence}, which retains private rows in local GPU caches and eliminates redundant CXL bus transfers; (3)~\textbf{commutative gradient delta updates ($+\Delta$)}, which merge shared-row updates directly at the pool controller to avoid the multi-hop invalidation and bus traffic overheads inherent to CXL's directory-mediated coherence~\cite{dassharma2024cxl}; and (4)~\textbf{near-memory bag reduction with deduplication (NMP + Dedup)}, which collapses multi-hot lookups locally at the pool.
 
-Across Criteo~1TB workloads evaluated on an 8-port CXL pool, MESI + Deltas reduces embedding latency by 2.2 on one-hot lookups ($381\,\mu\text{s}$ vs.\ $851\,\mu\text{s}$ for the uncacheable CLAY baseline, outperforming lookahead software caching at $464\,\mu\text{s}$) and by 2.3x on multi-hot lookups (6.8ms vs.\ 15.7ms). Furthermore, on multi-hot workloads (214 lookups/sample), NMP + Dedup complements coherent caching by cutting embedding latency to 0.81ms, leading to a 19x speedup over the CLAY baseline and 8.4x faster than MESI + Deltas alone.
+Across Criteo~1TB workloads evaluated on an 8-port CXL pool, MESI + Deltas reduces embedding latency by 2.2$\times$ on one-hot lookups ($381\,\mu\text{s}$ vs.\ $851\,\mu\text{s}$ for the uncacheable CLAY baseline, outperforming lookahead software caching at $464\,\mu\text{s}$) and by 1.8x on multi-hot lookups (6.8ms vs.\ 11.9ms). Furthermore, on multi-hot workloads (214 lookups/sample), NMP + Dedup complements coherent caching by cutting embedding latency to 0.81ms, leading to a 15x speedup over the CLAY baseline and 8.4x faster than MESI + Deltas alone.
 
-By eliminating extra GPU compute and avoiding custom hardware costs, adding coherence onto a shared CXL pool allows for a cost-effective, performant system for DLRM Training
+By removing the need to buy GPUs solely for their memory and avoiding custom accelerator ASICs, adding coherence onto a shared CXL pool allows for a cost-effective, performant system for DLRM training.
 
 
 \section*{Team Member Contributions}
-% Outline only (to be filled in)
 \begin{itemize}
-  \item \textbf{Shreyas Narayanan:} {Helped with setting up the initial research, simulation environment, developing optimizations, editing gem5/SimCXL to handle MESI+Commutative delta updates, gathering results, and writing the abstract, optimization sections and results for the paper}
+  \item \textbf{Shreyas Narayanan:} {Helped with setting up the initial research, simulation environment, developing optimizations, editing gem5/SimCXL to handle MESI+Commutative delta updates, gathering results, and writing the abstract, optimization sections and results for the paper.}
   \item \textbf{Shaun Gupte:} {[TODO: Specify specific contributions.]}
   \item \textbf{Bangyan Huang:} Led solution space exploration across CXL pooling, hardware coherence, software-managed caching, near-memory pooling, host-memory, and sharded baselines; designed and implemented dynamic batch scheduling (sample placement and lookahead scheduled sharing) along with the Criteo trace and link-level timing pipelines; ran SimCXL/gem5 sweeps and hardware benchmarks; and wrote the design space overview and baseline sections of the paper.
-  \item \textbf{Brinda Kapani:} Helped with initial research, preparing for the milestone, cleaning up code, synthesizing project findings for the poster, and writing the introduction and conclusion sections in the paper
+  \item \textbf{Brinda Kapani:} Helped with initial research, preparing for the milestone, cleaning up code, synthesizing project findings for the poster, and writing the introduction and conclusion sections in the paper.
   \item \textbf{Rongbang Li:} Helped with initial research, preparing
 for the milestone, cleaning up code, synthesizing project
 findings for the poster, and writing the related-work section of the paper.
